@@ -60,6 +60,7 @@ public class AutoTurretShooter {
     public static GoBildaPinpointDriver.EncoderDirection PINPOINT_Y_DIRECTION = GoBildaPinpointDriver.EncoderDirection.FORWARD;
 
     // Turret Mechanical Calibration Constants (Measured empirically via TurretCalibrationOpMode)
+    // Note: Turret uses a 220-tooth Module 1.0 spur gear (OD 8.74 in, height 9.25-9.84 in above ground), calibrated via TurretCalibrationOpMode.
     public static double TURRET_DEGREES_PER_TICK = 0.125;   // Degrees rotated per encoder tick (from TurretCalibrationOpMode)
     public static boolean TURRET_ENCODER_REVERSED = false;   // Polarity flag: true if clockwise turn gives positive ticks
     public static double TURRET_GEAR_RATIO = 5.0;            // Motor rotations per 1 full turret rotation (informational)
@@ -67,14 +68,17 @@ public class AutoTurretShooter {
     public static double MIN_TURRET_ANGLE_DEG = -135.0;      // Soft limit minimum (relative to robot front)
     public static double MAX_TURRET_ANGLE_DEG = 135.0;       // Soft limit maximum (relative to robot front)
 
-    public static double TURRET_OFFSET_FORWARD_IN = 0.0;     // Turret pivot Forward offset from robot center (inches)
-    public static double TURRET_OFFSET_LEFT_IN = 0.0;        // Turret pivot Left offset from robot center (inches)
+    // CAD Measured Turret Offset (3D Model bot.3mf: -1.417 in = -36.0 mm behind chassis center, +0.008 in left)
+    public static double TURRET_OFFSET_FORWARD_IN = -1.42;    // Turret pivot Forward offset from robot center (inches)
+    public static double TURRET_OFFSET_LEFT_IN = 0.00;       // Turret pivot Left offset from robot center (inches)
 
-    public static double ROLLER_RADIUS_IN = 2.0;             // Shooter cylindrical roller radius (inches)
-    public static double SHOOTER_GEAR_RATIO = 1.0;           // Motor rotations per roller rotation
-    public static double SHOOTER_TICKS_PER_REV = 28.0;       // Shooter motor encoder resolution
-    public static double LAUNCH_ANGLE_DEG = 50.0;            // Shooter hood launch angle (degrees)
-    public static double SHOOTER_RELEASE_HEIGHT_IN = 12.0;   // Release height of projectile center above floor (inches)
+    // CAD Measured Shooter & Roller Specs
+    public static double ROLLER_RADIUS_IN = 1.89;            // GoBilda 3614 Series Rhino Wheel (96mm OD -> 48mm radius = 1.8898 in)
+    public static double SHOOTER_GEAR_RATIO = 1.0;          // Direct-driven 1:1 on hex axle
+    public static double SHOOTER_TICKS_PER_REV = 28.0;      // Shooter motor encoder resolution
+    public static double LAUNCH_ANGLE_DEG = 60.0;           // Launcher ramp hood angle (degrees)
+    // Note: Release height estimate is 13.80 in (axle = 11.54 in, wheel top = 13.43 in, top exit = 14.13 in). Adjust between 11.54 and 14.13 based on final hood mounting.
+    public static double SHOOTER_RELEASE_HEIGHT_IN = 13.80;  // Release height of projectile center above floor (inches)
     public static double EXIT_FORWARD_OFFSET_IN = 0.0;       // Distance exit point is ahead of turret pivot (inches)
 
     // Ballistic Model Toggles & Slip Factors
@@ -197,6 +201,7 @@ public class AutoTurretShooter {
     // FIXED FIELD BASKET DEFINITIONS (BioBuzz Field Coordinates in Inches)
     // =========================================================================
 
+    // Active Default Target: RED_RIGHT at (84.0, 60.0, 56.0), opening facing Right (0.0 deg)
     public final Basket BASKET_RED_RIGHT  = new Basket("RED_RIGHT",  84.0, 60.0, 56.0, 0.0,   true);
     public final Basket BASKET_RED_LEFT   = new Basket("RED_LEFT",   84.0, 132.0, 56.0, 0.0,  false);
     public final Basket BASKET_BLUE_RIGHT = new Basket("BLUE_RIGHT", 60.0,  12.0, 56.0, 180.0, false);
@@ -469,13 +474,13 @@ public class AutoTurretShooter {
             result.isTurretClamped = false;
         }
 
-        // Command Turret Motor
+        // Command Turret Motor using empirical calibration
         if (turretMotor != null) {
             int targetTicks = turretDegreesToTicks(result.targetTurretAngleDeg);
             turretMotor.setTargetPosition(targetTicks);
         }
 
-        // Measure actual turret angle
+        // Measure actual turret angle using empirical calibration
         if (turretMotor != null) {
             int currentTicks = turretMotor.getCurrentPosition();
             result.actualTurretAngleDeg = ticksToTurretDegrees(currentTicks);

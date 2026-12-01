@@ -49,10 +49,10 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
         // Initialize Mecanum Drive Motors
         try {
-            leftFront  = hardwareMap.get(DcMotor.class, "leftFront");
-            rightFront = hardwareMap.get(DcMotor.class, "rightFront");
-            leftBack   = hardwareMap.get(DcMotor.class, "leftBack");
-            rightBack  = hardwareMap.get(DcMotor.class, "rightBack");
+            leftFront  = hardwareMap.get(DcMotor.class, "motor2");
+            rightFront = hardwareMap.get(DcMotor.class, "motor0");
+            leftBack   = hardwareMap.get(DcMotor.class, "motor3");
+            rightBack  = hardwareMap.get(DcMotor.class, "motor1");
 
             leftFront.setDirection(DcMotor.Direction.REVERSE);
             leftBack.setDirection(DcMotor.Direction.REVERSE);

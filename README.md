@@ -9,7 +9,7 @@
 | 檔案名稱 | 檔案路徑 | 說明與角色 |
 |---|---|---|
 | [`TurretCalibrationOpMode.java`](TeamCode/src/main/java/org/firstinspires/ftc/teamcode/TurretCalibrationOpMode.java) | `TeamCode/...` | **Step 3 校正工具**：無阻力手動旋轉炮臺，自動測量並計算 `TURRET_DEGREES_PER_TICK` 與 `TURRET_ENCODER_REVERSED` 極性。 |
-| [`AutoTurretShooter.java`](TeamCode/src/main/java/org/firstinspires/ftc/teamcode/AutoTurretShooter.java) | `TeamCode/...` | **核心子系統 Class**：預填全場幾何參數、Dashboard `@Config` 可調參數、Pinpoint 速度低通濾波、剛體偏移運動學、SOTM 3 步疊代求解器、彈道物理與 LUT 計算、軟限位保護、FTC Dashboard Field Canvas 畫布輸出及 Limelight 3A 視覺對接 Hook。 |
+| [`AutoTurretShooter.java`](TeamCode/src/main/java/org/firstinspires/ftc/teamcode/AutoTurretShooter.java) | `TeamCode/...` | **核心子系統 Class**：預填全場幾何參數、3D CAD 模型測量數據、Dashboard `@Config` 可調參數、Pinpoint 速度低通濾波、剛體偏移運動學、SOTM 3 步疊代求解器、彈道物理與 LUT 計算、軟限位保護及 Limelight 3A 視覺對接 Hook。 |
 | [`BioBuzzTeleOp.java`](TeamCode/src/main/java/org/firstinspires/ftc/teamcode/BioBuzzTeleOp.java) | `TeamCode/...` | **競賽級 TeleOp 示範**：整合全向/麥克納姆輪驅動，支援一鍵切換 Sample 大小、目標籃筐、SOTM 補償，雙路 Telemetry 同步發送至遙控器與 Dashboard，並在 `isReadyToShoot()` 成立時自動觸發進彈與震動回饋。 |
 | [`PoseStorage.java`](TeamCode/src/main/java/org/firstinspires/ftc/teamcode/PoseStorage.java) | `TeamCode/...` | **座標傳遞 Class**：將 Autonomous 結束時的機器人座標無縫傳遞給 TeleOp。 |
 
@@ -58,13 +58,13 @@
 
 ---
 
-## Step 2：核對已內建數據 & 測量最後 4 個機械參數
+## Step 2：核對已內建數據 & 測量最後 3 個機械參數
 
-### 2.1 已內建於代碼中的數據（已預填於 `AutoTurretShooter.java`）
+### 2.1 已自動從 3D 模型 (`bot.3mf`) 補全之參數表
 
-以下數據已根據 BioBuzz 官方規格與幾何計算預填於代碼中：
+以下數據已精確提取自實車 3D CAD 模型（以 4 個麥輪接地底面為基準）並預填於 `AutoTurretShooter.java` 中：
 
-| 參數項目 | 內建設定值 | 單位 | 幾何說明 |
+| 參數項目 | 內建設定值 | 單位 | 幾何與 CAD 量測說明 |
 |---|---|---|---|
 | 全場尺寸 | $144.0 \times 144.0$ | 英吋 (in) | 左下角 $(0.0, 0.0)$、右上角 $(144.0, 144.0)$ |
 | 機器人初始中心座標 | `(138.0, 30.2)` | 英吋 (in) | 機器人底盤幾何中心開局位置 |
@@ -72,22 +72,23 @@
 | 預設目標籃筐 (`RED_RIGHT`) | `(84.0, 60.0, 高 56.0)` | 英吋 (in) | 籃筐開口朝右 ($0.0^\circ$) 接收 Sample |
 | **Odometry 實測解析度** | `40.0 / 23919.0` | 英吋/Tick | **實測 40 英吋 = 23,919 Ticks** ($\approx 0.0016723\text{ in/tick} \approx 597.975\text{ ticks/in}$) |
 | Pinpoint Odometry Pod Offsets | `setOffsets(1.5, -3.5)` | 英吋 (in) | 根據底盤幾何中心 `(6.5, 6.0)` 換算：前後 pod 偏置 $+1.5"$，左右 pod 偏置 $-3.5"$ |
+| **炮臺旋轉軸心偏置 (CAD)** | `TURRET_OFFSET_FORWARD_IN = -1.42`<br>`TURRET_OFFSET_LEFT_IN = 0.00` | 英吋 (in) | CAD 精確量測：軸心位於底盤中心後方 `36.0 mm` (`-1.417"`), 左右置中 `+0.2 mm` (`+0.008"`) |
+| **射擊滾筒半徑 (CAD)** | `ROLLER_RADIUS_IN = 1.89` | 英吋 (in) | GoBilda 3614 系列 Rhino 輪（外徑 96mm $\rightarrow$ 半徑 48mm = `1.8898"`） |
+| **射擊傳動齒輪比 (CAD)** | `SHOOTER_GEAR_RATIO = 1.0` | - | 1:1 直驅六角軸 |
+| **球體發射口離地高度 (CAD)** | `SHOOTER_RELEASE_HEIGHT_IN = 13.80` | 英吋 (in) | 滾筒軸心離地 `11.54"`、輪頂 `13.43"`、頂部護罩 `14.84"`（可依實體導罩在 `11.54~14.13"` 微調） |
 
 ---
 
-### 2.2 上機前你必須親自拿尺測量的 4 個參數
+### 2.2 上機前僅剩需確認的 3 個項目
 
-打開 `AutoTurretShooter.java` 頂部，親自拿尺測量並更新以下 4 組硬體參數：
+得益於 3D 模型數據自動補全，上機前隊員**僅需確認以下 3 個項目**：
 
-1. **炮臺旋轉軸心偏移量 `(TURRET_OFFSET_FORWARD_IN, TURRET_OFFSET_LEFT_IN)`**：
-   - 從機器人底盤中心 `(6.5, 6.0)` 量至炮臺旋轉圓心的距離。
-   - **正負號規則**：向前為正 $+$、向後為負 $-$；向左為正 $+$、向右為負 $-$（單位：英吋）。
-2. **發射口幾何高度 `SHOOTER_RELEASE_HEIGHT_IN`**：
-   - Sample 離開滾筒瞬間，球心離地面的垂直高度（單位：英吋）。
-3. **滾筒半徑 `ROLLER_RADIUS_IN` 與發射仰角 `LAUNCH_ANGLE_DEG`**：
-   - 射擊滾筒半徑（英吋，預設 `2.0` in）與導軌固定仰角（度，預設 `50.0` 度）。
-4. **炮臺防纏線軟限位 `MIN_TURRET_ANGLE_DEG` 與 `MAX_TURRET_ANGLE_DEG`**：
-   - 考量電線長度後，炮臺可往右轉（負值，如 `-135.0°`）與往左轉（正值，如 `+135.0°`）的最大安全角度。
+1. **`LAUNCH_ANGLE_DEG`（預設 `60.0°`）**：
+   - 實體導流罩安裝完成後，實際引導 Sample 出射的固定仰角角度（須高於 `35.0°` 以確保清空 $42.2"$ 垂直高差）。
+2. **`MIN_TURRET_ANGLE_DEG` 與 `MAX_TURRET_ANGLE_DEG`（預設 `-135.0°` 至 `+135.0°`）**：
+   - 考量實車線束佈線與電線拉扯長度後，炮臺可往右轉（負值）與往左轉（正值）的最大安全角度。
+3. **`SHOOTER_TICKS_PER_REV`（預設 `28.0`）**：
+   - 依實車最終使用的射擊馬達型號填入 Encoder 規格（3D 模型為 MATRIX 12V 50:1 減速馬達/直驅馬達）。
 
 ---
 
@@ -125,7 +126,7 @@
 3. **在 Dashboard 右側 `Configuration` 面板中展開 `AutoTurretShooter`**：
    - **免重新編譯上傳代碼**：直接在瀏覽器修改 `SMALL_SAMPLE_SLIP_FACTOR`（預設 `0.65`）或 `LARGE_SAMPLE_SLIP_FACTOR`（預設 `0.75`），按下 **Save** 立即生效！
    - 若拋物線偏短：調大對應 Sample 的 Slip Factor。
-   - 若拋物線飛過頭：調小對應的 Slip Factor。
+   - 若拋物線飛過頭：調小對應 Sample 的 Slip Factor。
 4. **即時折線圖 (Graphing)**：在 Dashboard 左下角勾選 `targetShooterRPM` 與 `actualShooterRPM`，即時觀察發射馬達閉迴路轉速追隨曲線。
 
 ---
@@ -137,7 +138,7 @@
 ```mermaid
 flowchart TD
     A["步驟 6.1：觀察 Dashboard Field View 畫布 (Field Canvas)"] -->|"藍圈=機器人, 紫線=瞄準光束, 紅圈=真實籃筐 (84,60), 綠圈=虛擬籃筐"| B["步驟 6.2：調校橫移提前量 (LATENCY_COMPENSATION_SEC)"]
-    B -->|"左右平移發射，修正綠色虛擬籃筐落後/超前"| C["步驟 6.3：調校前後距離阻力補償 (TOF_DRAG_SCALAR)"|
+    B -->|"左右平移發射，修正綠色虛擬籃筐落後/超前"| C["步驟 6.3：調校前後距離阻力補償 (TOF_DRAG_SCALAR)"]
     C -->|"進退發射，微調空氣阻力補償"| D["完成 SOTM 移動射擊調校"]
 ```
 
@@ -196,7 +197,6 @@ public class MyCompetitionTeleOp extends LinearOpMode {
                 turretShooter.actuateFeedServo(false);
             }
 
-            // 發送詳細 telemetry 至遙控器與 Dashboard
             turretShooter.sendTelemetry(telemetry);
         }
     }
