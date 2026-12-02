@@ -1,7 +1,5 @@
 package org.firstinspires.ftc.teamcode;
 
-import com.acmerobotics.dashboard.FtcDashboard;
-import com.acmerobotics.dashboard.telemetry.MultipleTelemetry;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
@@ -33,7 +31,6 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private boolean autoAimLockEnabled = false;
     private boolean enableSOTM = true;
     private AutoAimShooter.SampleType activeSampleType = AutoAimShooter.SampleType.SMALL;
-    private boolean spinUpShooter = false;
 
     // Edge detection tracking variables
     private boolean lastGamepad2X = false;
@@ -43,12 +40,14 @@ public class BioBuzzTeleOp extends LinearOpMode {
     private boolean lastReadyState = false;
 
     @Override
-    public void runOpMode() throws InterruptedException {
-        // Setup MultipleTelemetry for Driver Station & FTC Dashboard
-        telemetry = new MultipleTelemetry(super.telemetry, FtcDashboard.getInstance().getTelemetry());
-
+    public void runOpMode() {
         shooterSubsystem = new AutoAimShooter();
         shooterSubsystem.init(hardwareMap);
+
+        // Optimize performance using Lynx Bulk Caching (AUTO mode)
+        for (com.qualcomm.hardware.lynx.LynxModule module : hardwareMap.getAll(com.qualcomm.hardware.lynx.LynxModule.class)) {
+            module.setBulkCachingMode(com.qualcomm.hardware.lynx.LynxModule.BulkCachingMode.AUTO);
+        }
 
         // Optional Limelight 3A Vision Hook
         try {
@@ -68,9 +67,14 @@ public class BioBuzzTeleOp extends LinearOpMode {
             // ----------------------------------------------------
             // 1. Driver Controls Input Read
             // ----------------------------------------------------
-            double x = gamepad2.left_stick_x;
-            double y = -gamepad2.left_stick_y; // Invert y so push forward is positive
-            double manualRx = gamepad2.right_stick_x;
+            double rawX = gamepad2.left_stick_x;
+            double rawY = -gamepad2.left_stick_y; // Invert y so push forward is positive
+            double rawManualRx = gamepad2.right_stick_x;
+            
+            // Joystick Deadband
+            double x = Math.abs(rawX) > AutoAimShooter.JOYSTICK_DEADBAND ? rawX : 0.0;
+            double y = Math.abs(rawY) > AutoAimShooter.JOYSTICK_DEADBAND ? rawY : 0.0;
+            double manualRx = Math.abs(rawManualRx) > AutoAimShooter.JOYSTICK_DEADBAND ? rawManualRx : 0.0;
 
             // Button X (Rising Edge Toggle): Chassis Auto-Aim Heading Lock
             boolean currentGamepad2X = gamepad2.x;
@@ -96,7 +100,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
             // Shooter Spin-Up: Right Trigger or Button B
             boolean currentGamepad2B = gamepad2.b;
-            spinUpShooter = (gamepad2.right_trigger > 0.2) || currentGamepad2B;
+            boolean spinUpShooter = (gamepad2.right_trigger > 0.2) || currentGamepad2B;
 
             // Left Bumper: Reset Pinpoint Pose to Initial Match Pose (138.0, 30.2, 180.0 deg)
             boolean currentLeftBumper = gamepad2.left_bumper;
@@ -118,6 +122,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
             // ----------------------------------------------------
             if (limelight != null) {
                 shooterSubsystem.updateValidBasketsFromLimelight(limelight);
+            }
+
+            // ----------------------------------------------------
+            // 3. Clear Bulk Cache (MANUAL mode if used) or let AUTO handle it
+            // ----------------------------------------------------
+            for (com.qualcomm.hardware.lynx.LynxModule module : hardwareMap.getAll(com.qualcomm.hardware.lynx.LynxModule.class)) {
+                module.clearBulkCache();
             }
 
             // ----------------------------------------------------
@@ -143,13 +154,14 @@ public class BioBuzzTeleOp extends LinearOpMode {
             lastReadyState = readyToShoot;
 
             // ----------------------------------------------------
-            // 5. Dashboard & Driver Station Telemetry Output
+            // 5. Driver Station Telemetry Output
             // ----------------------------------------------------
             telemetry.addData("=== DRIVER STATUS ===", autoAimLockEnabled ? "AUTO-AIM LOCK [ON]" : "MANUAL DRIVE [OFF]");
             telemetry.addData("Active Sample", activeSampleType.name());
             telemetry.addData("SOTM Enabled", enableSOTM);
             telemetry.addData("Spinup Active", spinUpShooter);
 
+            // Dashboard telemetry is sent from inside sendTelemetry
             shooterSubsystem.sendTelemetry(telemetry);
 
             telemetry.update();

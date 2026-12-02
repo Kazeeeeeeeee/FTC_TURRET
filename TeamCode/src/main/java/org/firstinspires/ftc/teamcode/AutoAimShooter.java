@@ -90,9 +90,10 @@ public class AutoAimShooter {
     public static double HEADING_kP = 1.8;
     public static double HEADING_kD = 0.12;
     public static double HEADING_kS = 0.08;
+    public static double HEADING_DEADBAND_DEG = 1.0;
     public static boolean INVERT_HEADING_RX = false;
     public static double MAX_AUTO_AIM_RX = 0.75;
-
+    
     // 6. Latency Lookahead & SOTM Compensation Parameters
     public static boolean ENABLE_SHOOT_ON_THE_MOVE = true;
     public static double LATENCY_COMPENSATION_SEC = 0.08;  // 80ms lookahead
@@ -108,6 +109,17 @@ public class AutoAimShooter {
     public static double BASKET_ENTRY_SECTOR_DEG = 75.0;
     public static double MAX_SOTM_LINEAR_VELOCITY_IN_PER_SEC = 60.0;
     public static double MAX_SOTM_ANGULAR_VELOCITY_RAD_PER_SEC = 3.0;
+
+    // 8. Joystick Options
+    public static double JOYSTICK_DEADBAND = 0.05;
+    public static boolean FIELD_CENTRIC_WHEN_LOCKED = true;
+    public static double DRIVER_VIEW_HEADING_OFFSET_DEG = 90.0;
+    
+    // 9. Shooter Velocity PIDF
+    public static double SHOOTER_kP = 10.0;
+    public static double SHOOTER_kI = 3.0;
+    public static double SHOOTER_kD = 0.0;
+    public static double SHOOTER_kF = 0.0;
 
     // ==========================================
     // HARDWARE DEVICES
@@ -227,6 +239,15 @@ public class AutoAimShooter {
                 GoBildaPinpointDriver.EncoderDirection.FORWARD
         );
         pinpoint.resetPosAndIMU();
+        
+        long startTime = System.currentTimeMillis();
+        while (System.currentTimeMillis() - startTime < 1500) {
+            pinpoint.update();
+            if (pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY) {
+                break;
+            }
+        }
+        
         pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, INIT_ROBOT_X, INIT_ROBOT_Y, AngleUnit.DEGREES, INIT_ROBOT_HEADING_DEG));
 
         lastLoopTimeNano = System.nanoTime();
@@ -332,29 +353,43 @@ public class AutoAimShooter {
         headingErrorRad = normalizeRadians(globalAimRad - predHeadingRad);
         headingErrorDeg = Math.toDegrees(headingErrorRad);
 
-        double headingDerivative = (headingErrorRad - prevHeadingErrorRad) / dt;
-        prevHeadingErrorRad = headingErrorRad;
-
-        double feedforward = Math.copySign(HEADING_kS, headingErrorRad);
-        double rawPid = HEADING_kP * headingErrorRad + HEADING_kD * headingDerivative + feedforward;
-
-        // Note: positive rx turns robot CW (decreasing heading).
-        // Positive headingErrorRad requires CCW turn (negative rx).
-        autoAimRx = -rawPid;
-        if (INVERT_HEADING_RX) {
-            autoAimRx = -autoAimRx;
+        if (Math.abs(headingErrorDeg) < HEADING_DEADBAND_DEG) {
+            autoAimRx = 0.0;
+        } else {
+            double feedforward = Math.copySign(HEADING_kS, headingErrorRad);
+            // Replace numerical derivative with IMU's filtered angular velocity
+            double rawPid = HEADING_kP * headingErrorRad + HEADING_kD * (-fieldOmega) + feedforward;
+            
+            // Note: positive rx turns robot CW (decreasing heading).
+            // Positive headingErrorRad requires CCW turn (negative rx).
+            autoAimRx = -rawPid;
+            if (INVERT_HEADING_RX) {
+                autoAimRx = -autoAimRx;
+            }
+            
+            // Clamp auto-aim rx output
+            autoAimRx = Math.max(-MAX_AUTO_AIM_RX, Math.min(MAX_AUTO_AIM_RX, autoAimRx));
         }
-
-        // Clamp auto-aim rx output
-        autoAimRx = Math.max(-MAX_AUTO_AIM_RX, Math.min(MAX_AUTO_AIM_RX, autoAimRx));
 
         // ----------------------------------------------------
         // 5. Mecanum Drive Mixing Formula
         // ----------------------------------------------------
         double finalRx = autoAimLock ? autoAimRx : manualRx;
+        
+        double mixX = x;
+        double mixY = y;
+        
+        if (autoAimLock && FIELD_CENTRIC_WHEN_LOCKED) {
+            // Optional Field-Centric Translation
+            double viewHeadingRad = Math.toRadians(DRIVER_VIEW_HEADING_OFFSET_DEG);
+            double rotX = x * Math.cos(robotHeadingRad - viewHeadingRad) + y * Math.sin(robotHeadingRad - viewHeadingRad);
+            double rotY = -x * Math.sin(robotHeadingRad - viewHeadingRad) + y * Math.cos(robotHeadingRad - viewHeadingRad);
+            mixX = rotX;
+            mixY = rotY;
+        }
 
-        double theta = Math.atan2(y, x);
-        double power = Math.hypot(x, y);
+        double theta = Math.atan2(mixY, mixX);
+        double power = Math.hypot(mixX, mixY);
 
         double sin = Math.sin(theta - Math.PI / 4.0);
         double cos = Math.cos(theta - Math.PI / 4.0);
@@ -399,8 +434,15 @@ public class AutoAimShooter {
 
         if (spinUpShooter) {
             if (USE_SHOOTER_VELOCITY_PID) {
+                if (shooterMotor.getMode() != DcMotor.RunMode.RUN_USING_ENCODER) {
+                    shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+                }
+                shooterMotor.setVelocityPIDFCoefficients(SHOOTER_kP, SHOOTER_kI, SHOOTER_kD, SHOOTER_kF);
                 shooterMotor.setVelocity(targetMotorTps);
             } else {
+                if (shooterMotor.getMode() != DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
+                    shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+                }
                 double scaledPower = targetMotorTps / MAX_SHOOTER_TPS;
                 shooterMotor.setPower(Math.max(-1.0, Math.min(1.0, scaledPower)));
             }
@@ -515,9 +557,20 @@ public class AutoAimShooter {
     }
 
     /**
+     * FTC Dashboard canvas helper to convert +X forward / +Y left field coords to +X Up / +Y Left rendering coords.
+     */
+    private double toDashX(double fieldY) {
+        return fieldY - 72.0;
+    }
+    private double toDashY(double fieldX) {
+        return 72.0 - fieldX;
+    }
+
+    /**
      * Telemetry stream & FTC Dashboard Field Overlay Visualization.
      */
     public void sendTelemetry(Telemetry telemetry) {
+        // Send driver metrics to Driver Station / active multiple telemetry
         telemetry.addData("--- BioBuzz Shooter Status ---", readyToShoot ? "READY TO SHOOT! [OK]" : "ALIGNING / SPINNING UP...");
         telemetry.addData("Auto-Aim Heading Lock", autoAimLockActive ? "ENABLED [LOCK]" : "MANUAL DRIVING");
         telemetry.addData("Sample Type", currentSampleType.name());
@@ -529,53 +582,65 @@ public class AutoAimShooter {
         telemetry.addData("Auto-Aim Rx Command", "%.3f", autoAimRx);
         telemetry.addData("Shooter Velocity (TPS)", "Target: %.1f, Current: %.1f", targetMotorTps, currentMotorTps);
 
-        // Render Field Overlay on FTC Dashboard
+        // Bundle everything for FTC Dashboard to prevent flickering
         FtcDashboard dashboard = FtcDashboard.getInstance();
         TelemetryPacket packet = new TelemetryPacket();
+        
+        // Put variables for graphing
+        packet.put("Heading Error Deg", headingErrorDeg);
+        packet.put("Shooter Target TPS", targetMotorTps);
+        packet.put("Shooter Current TPS", currentMotorTps);
+        packet.put("AutoAim RX", autoAimRx);
+        packet.put("Effective Distance", effectiveDistance);
+        
+        // Render Field Overlay on FTC Dashboard
         packet.fieldOverlay().setStrokeWidth(1);
 
-        // Draw Field Perimeter (144x144 in)
+        // Draw Field Perimeter (144x144 in -> centered at 0,0)
         packet.fieldOverlay().setStroke("#888888");
-        packet.fieldOverlay().strokeRect(0, 0, 144, 144);
+        packet.fieldOverlay().strokeRect(-72, -72, 144, 144);
 
-        // Draw Target Basket (RED_RIGHT at 84, 60)
+        // Draw Target Basket (RED_RIGHT at 84, 60 -> Dash: -12, -12)
         packet.fieldOverlay().setStroke("#FF0000");
-        packet.fieldOverlay().strokeCircle(activeBasket.x, activeBasket.y, 6.0);
+        packet.fieldOverlay().strokeCircle(toDashX(activeBasket.y), toDashY(activeBasket.x), 6.0);
 
         // Draw Virtual SOTM Basket Crosshair
         packet.fieldOverlay().setStroke("#00FF00");
-        packet.fieldOverlay().strokeCircle(virtualBasketX, virtualBasketY, 3.0);
-        packet.fieldOverlay().strokeLine(virtualBasketX - 4, virtualBasketY, virtualBasketX + 4, virtualBasketY);
-        packet.fieldOverlay().strokeLine(virtualBasketX, virtualBasketY - 4, virtualBasketX, virtualBasketY + 4);
+        double dVirtX = toDashX(virtualBasketY);
+        double dVirtY = toDashY(virtualBasketX);
+        packet.fieldOverlay().strokeCircle(dVirtX, dVirtY, 3.0);
+        packet.fieldOverlay().strokeLine(dVirtX - 4, dVirtY, dVirtX + 4, dVirtY);
+        packet.fieldOverlay().strokeLine(dVirtX, dVirtY - 4, dVirtX, dVirtY + 4);
 
         // Draw Robot Body (18x18 in box centered at robot position)
         packet.fieldOverlay().setStroke("#0088FF");
         double halfBox = 9.0;
         double sinR = Math.sin(robotHeadingRad);
         double cosR = Math.cos(robotHeadingRad);
+        // Note: swap x/y for dash transform
         double[] xCorners = new double[]{
-                robotX + (halfBox * cosR - halfBox * sinR),
-                robotX + (-halfBox * cosR - halfBox * sinR),
-                robotX + (-halfBox * cosR + halfBox * sinR),
-                robotX + (halfBox * cosR + halfBox * sinR)
+                toDashX(robotY + (halfBox * sinR + halfBox * cosR)),
+                toDashX(robotY + (-halfBox * sinR + halfBox * cosR)),
+                toDashX(robotY + (-halfBox * sinR - halfBox * cosR)),
+                toDashX(robotY + (halfBox * sinR - halfBox * cosR))
         };
         double[] yCorners = new double[]{
-                robotY + (halfBox * sinR + halfBox * cosR),
-                robotY + (-halfBox * sinR + halfBox * cosR),
-                robotY + (-halfBox * sinR - halfBox * cosR),
-                robotY + (halfBox * sinR - halfBox * cosR)
+                toDashY(robotX + (halfBox * cosR - halfBox * sinR)),
+                toDashY(robotX + (-halfBox * cosR - halfBox * sinR)),
+                toDashY(robotX + (-halfBox * cosR + halfBox * sinR)),
+                toDashY(robotX + (halfBox * cosR + halfBox * sinR))
         };
         packet.fieldOverlay().strokePolygon(xCorners, yCorners);
 
         // Draw Robot Heading Vector
         double headX = robotX + 16.0 * Math.cos(robotHeadingRad);
         double headY = robotY + 16.0 * Math.sin(robotHeadingRad);
-        packet.fieldOverlay().strokeLine(robotX, robotY, headX, headY);
-        packet.fieldOverlay().fillCircle(robotX, robotY, 2.0);
+        packet.fieldOverlay().strokeLine(toDashX(robotY), toDashY(robotX), toDashX(headY), toDashY(headX));
+        packet.fieldOverlay().fillCircle(toDashX(robotY), toDashY(robotX), 2.0);
 
         // Draw Forward Aiming Ray to Target
         packet.fieldOverlay().setStroke("#FFFF00");
-        packet.fieldOverlay().strokeLine(shooterX, shooterY, virtualBasketX, virtualBasketY);
+        packet.fieldOverlay().strokeLine(toDashX(shooterY), toDashY(shooterX), dVirtX, dVirtY);
 
         dashboard.sendTelemetryPacket(packet);
     }
