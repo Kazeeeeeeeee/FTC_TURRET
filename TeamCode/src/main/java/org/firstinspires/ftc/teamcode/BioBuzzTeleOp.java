@@ -4,170 +4,159 @@ import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.telemetry.MultipleTelemetry;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.hardware.limelightvision.Limelight3A;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 
-import java.util.Locale;
-
 /**
- * BioBuzzTeleOp
+ * BioBuzz FTC TeleOp Mode.
  *
- * Production FTC Competition TeleOp featuring Field-Centric / Robot-Centric Mecanum Drive,
- * integrated with AutoTurretShooter subsystem for SOTM auto-aiming, dynamic sample switching,
- * basket mode cycling, FTC Dashboard live telemetry & graphing, and readiness-gated auto-firing / rumble feedback.
+ * Driver Controls (gamepad2):
+ * - left_stick_x / left_stick_y: Field/Robot relative translation (x, y)
+ * - right_stick_x: Manual rotation (rx)
+ * - gamepad2.x (toggle): Toggle Chassis Auto-Aim Heading Lock ON/OFF
+ * - gamepad2.a (toggle): Toggle Sample Type (SMALL <-> LARGE)
+ * - gamepad2.y (toggle): Toggle Shoot-on-the-Move (SOTM) Compensation ON/OFF
+ * - gamepad2.right_trigger (> 0.2) or gamepad2.b: Spin up shooter motor
+ * - gamepad2.left_bumper: Reset Pinpoint Pose to Match Start Pose
+ * - Rumble feedback triggers automatically when isReadyToShoot() is true!
  */
-@TeleOp(name = "BioBuzz Competition TeleOp", group = "Competition")
+@TeleOp(name = "BioBuzz TeleOp", group = "BioBuzz")
 public class BioBuzzTeleOp extends LinearOpMode {
 
-    // Subsystem Instance
-    private final AutoTurretShooter turretShooter = new AutoTurretShooter();
+    private AutoAimShooter shooterSubsystem;
+    private Limelight3A limelight;
 
-    // Mecanum Drive Motors
-    private DcMotor leftFront;
-    private DcMotor rightFront;
-    private DcMotor leftBack;
-    private DcMotor rightBack;
-
-    // Competition State Variables
-    private AutoTurretShooter.SampleType currentSample = AutoTurretShooter.SampleType.SMALL;
-    private AutoTurretShooter.TargetBasketMode basketMode = AutoTurretShooter.TargetBasketMode.AUTO_NEAREST;
+    // Toggle states
+    private boolean autoAimLockEnabled = false;
     private boolean enableSOTM = true;
+    private AutoAimShooter.SampleType activeSampleType = AutoAimShooter.SampleType.SMALL;
+    private boolean spinUpShooter = false;
 
-    // Edge Detection Memory
-    private boolean lastA = false;
-    private boolean lastY = false;
-    private boolean lastX = false;
-    private boolean lastBack = false;
+    // Edge detection tracking variables
+    private boolean lastGamepad2X = false;
+    private boolean lastGamepad2A = false;
+    private boolean lastGamepad2Y = false;
+    private boolean lastGamepad2LeftBumper = false;
+    private boolean lastReadyState = false;
 
     @Override
-    public void runOpMode() {
-        // Wrap Telemetry with FTC Dashboard MultipleTelemetry
-        telemetry = new MultipleTelemetry(telemetry, FtcDashboard.getInstance().getTelemetry());
+    public void runOpMode() throws InterruptedException {
+        // Setup MultipleTelemetry for Driver Station & FTC Dashboard
+        telemetry = new MultipleTelemetry(super.telemetry, FtcDashboard.getInstance().getTelemetry());
 
-        // Initialize Mecanum Drive Motors
+        shooterSubsystem = new AutoAimShooter();
+        shooterSubsystem.init(hardwareMap);
+
+        // Optional Limelight 3A Vision Hook
         try {
-            leftFront  = hardwareMap.get(DcMotor.class, "motor2");
-            rightFront = hardwareMap.get(DcMotor.class, "motor0");
-            leftBack   = hardwareMap.get(DcMotor.class, "motor3");
-            rightBack  = hardwareMap.get(DcMotor.class, "motor1");
-
-            leftFront.setDirection(DcMotor.Direction.REVERSE);
-            leftBack.setDirection(DcMotor.Direction.REVERSE);
-
-            leftFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-            rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-            leftBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-            rightBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+            limelight = hardwareMap.get(Limelight3A.class, "limelight");
+            limelight.pipelineSwitch(0);
+            limelight.start();
         } catch (Exception e) {
-            telemetry.addData("WARNING", "Drive motors not configured in hardwareMap!");
+            telemetry.addData("Limelight Status", "Not hardware-mapped (Optional Hook Ready)");
         }
 
-        // Initialize AutoTurretShooter Subsystem with Pre-Configured Start Pose (138.0, 30.2, 180.0 deg)
-        Pose2D startPose = PoseStorage.hasSavedPose ? PoseStorage.currentPose :
-                new Pose2D(DistanceUnit.INCH, AutoTurretShooter.INIT_ROBOT_X, AutoTurretShooter.INIT_ROBOT_Y, AngleUnit.DEGREES, AutoTurretShooter.INIT_ROBOT_HEADING_DEG);
-
-        turretShooter.init(hardwareMap, startPose, AutoTurretShooter.AllianceColor.RED);
-
-        telemetry.addLine("=== BIOBUZZ TELEOP INITIALIZED ===");
-        telemetry.addData("Start Pose", String.format(Locale.US, " (%.1f, %.1f in, %.0f°)", startPose.getX(DistanceUnit.INCH), startPose.getY(DistanceUnit.INCH), startPose.getHeading(AngleUnit.DEGREES)));
-        telemetry.addData("Health Status", turretShooter.isHealthy() ? "HEALTHY" : "CRITICAL UNHEALTHY");
+        telemetry.addData("Status", "BioBuzz TeleOp Initialized! Ready to start.");
         telemetry.update();
 
         waitForStart();
 
         while (opModeIsActive()) {
-            // -----------------------------------------------------------------
-            // 1. GAMEPAD INPUTS & MODE TOGGLES
-            // -----------------------------------------------------------------
+            // ----------------------------------------------------
+            // 1. Driver Controls Input Read
+            // ----------------------------------------------------
+            double x = gamepad2.left_stick_x;
+            double y = -gamepad2.left_stick_y; // Invert y so push forward is positive
+            double manualRx = gamepad2.right_stick_x;
 
-            // Gamepad 1 [A]: Toggle Sample Type (SMALL vs LARGE)
-            if (gamepad1.a && !lastA) {
-                currentSample = (currentSample == AutoTurretShooter.SampleType.SMALL) ?
-                        AutoTurretShooter.SampleType.LARGE : AutoTurretShooter.SampleType.SMALL;
+            // Button X (Rising Edge Toggle): Chassis Auto-Aim Heading Lock
+            boolean currentGamepad2X = gamepad2.x;
+            if (currentGamepad2X && !lastGamepad2X) {
+                autoAimLockEnabled = !autoAimLockEnabled;
             }
-            lastA = gamepad1.a;
+            lastGamepad2X = currentGamepad2X;
 
-            // Gamepad 1 [Y]: Cycle Target Basket Mode
-            if (gamepad1.y && !lastY) {
-                int nextIndex = (basketMode.ordinal() + 1) % AutoTurretShooter.TargetBasketMode.values().length;
-                basketMode = AutoTurretShooter.TargetBasketMode.values()[nextIndex];
+            // Button A (Rising Edge Toggle): Sample Type Switch (SMALL <-> LARGE)
+            boolean currentGamepad2A = gamepad2.a;
+            if (currentGamepad2A && !lastGamepad2A) {
+                activeSampleType = (activeSampleType == AutoAimShooter.SampleType.SMALL) ?
+                        AutoAimShooter.SampleType.LARGE : AutoAimShooter.SampleType.SMALL;
             }
-            lastY = gamepad1.y;
+            lastGamepad2A = currentGamepad2A;
 
-            // Gamepad 1 [X]: Toggle Shoot-on-the-Move (SOTM) Compensation
-            if (gamepad1.x && !lastX) {
+            // Button Y (Rising Edge Toggle): SOTM Compensation ON/OFF
+            boolean currentGamepad2Y = gamepad2.y;
+            if (currentGamepad2Y && !lastGamepad2Y) {
                 enableSOTM = !enableSOTM;
             }
-            lastX = gamepad1.x;
+            lastGamepad2Y = currentGamepad2Y;
 
-            // Gamepad 1 [BACK]: Re-zero position to Initial Pose (138.0, 30.2, 180 deg)
-            if (gamepad1.back && !lastBack) {
-                PoseStorage.currentPose = new Pose2D(DistanceUnit.INCH, AutoTurretShooter.INIT_ROBOT_X, AutoTurretShooter.INIT_ROBOT_Y, AngleUnit.DEGREES, AutoTurretShooter.INIT_ROBOT_HEADING_DEG);
-            }
-            lastBack = gamepad1.back;
+            // Shooter Spin-Up: Right Trigger or Button B
+            boolean currentGamepad2B = gamepad2.b;
+            spinUpShooter = (gamepad2.right_trigger > 0.2) || currentGamepad2B;
 
-            // Trigger / Bumper: Spin Up Shooter
-            boolean spinUpShooter = gamepad1.right_bumper || gamepad1.right_trigger > 0.1;
-
-            // -----------------------------------------------------------------
-            // 2. SUBSYSTEM AUTO-AIM UPDATE
-            // -----------------------------------------------------------------
-            AutoTurretShooter.AimResult aim = turretShooter.updateAutoAim(currentSample, basketMode, spinUpShooter, enableSOTM);
-
-            // -----------------------------------------------------------------
-            // 3. AUTO-GATED FEEDING & RUMBLE FEEDBACK
-            // -----------------------------------------------------------------
-            if (spinUpShooter && turretShooter.isReadyToShoot()) {
-                turretShooter.actuateFeedServo(true);
-                gamepad1.rumble(100); // 100ms haptic feedback blip to driver
-            } else {
-                turretShooter.actuateFeedServo(false);
-            }
-
-            // -----------------------------------------------------------------
-            // 4. MECANUM DRIVE (Robot-Centric / Field-Centric)
-            // -----------------------------------------------------------------
-            if (leftFront != null && rightFront != null && leftBack != null && rightBack != null) {
-                double drive  = -gamepad1.left_stick_y;
-                double strafe = gamepad1.left_stick_x;
-                double turn   = gamepad1.right_stick_x;
-
-                double lfPower = drive + strafe + turn;
-                double rfPower = drive - strafe - turn;
-                double lbPower = drive - strafe + turn;
-                double rbPower = drive + strafe - turn;
-
-                // Normalize powers
-                double max = Math.max(Math.abs(lfPower), Math.max(Math.abs(rfPower),
-                             Math.max(Math.abs(lbPower), Math.abs(rbPower))));
-                if (max > 1.0) {
-                    lfPower /= max;
-                    rfPower /= max;
-                    lbPower /= max;
-                    rbPower /= max;
+            // Left Bumper: Reset Pinpoint Pose to Initial Match Pose (138.0, 30.2, 180.0 deg)
+            boolean currentLeftBumper = gamepad2.left_bumper;
+            if (currentLeftBumper && !lastGamepad2LeftBumper) {
+                if (shooterSubsystem.pinpoint != null) {
+                    shooterSubsystem.pinpoint.setPosition(new Pose2D(
+                            DistanceUnit.INCH,
+                            AutoAimShooter.INIT_ROBOT_X,
+                            AutoAimShooter.INIT_ROBOT_Y,
+                            AngleUnit.DEGREES,
+                            AutoAimShooter.INIT_ROBOT_HEADING_DEG
+                    ));
                 }
+            }
+            lastGamepad2LeftBumper = currentLeftBumper;
 
-                leftFront.setPower(lfPower);
-                rightFront.setPower(rfPower);
-                leftBack.setPower(lbPower);
-                rightBack.setPower(rbPower);
+            // ----------------------------------------------------
+            // 2. Vision Hook Update
+            // ----------------------------------------------------
+            if (limelight != null) {
+                shooterSubsystem.updateValidBasketsFromLimelight(limelight);
             }
 
-            // -----------------------------------------------------------------
-            // 5. DRIVER HUD TELEMETRY
-            // -----------------------------------------------------------------
-            telemetry.addLine("=== BIOBUZZ COMPETITION HUD ===");
-            telemetry.addData("Sample Type", currentSample + " (Press [A] to toggle)");
-            telemetry.addData("Basket Mode", basketMode + " (Press [Y] to cycle)");
-            telemetry.addData("SOTM Status", enableSOTM ? "ENABLED (COMPENSATING)" : "DISABLED (STATIC)");
-            telemetry.addData("CAN FIRE?", turretShooter.isReadyToShoot() ? "READY TO FIRE! (AUTO-FEEDING)" : "BLOCKED (" + aim.blockedReason + ")");
-            telemetry.addLine("----------------------------------------");
+            // ----------------------------------------------------
+            // 3. Subsystem Frame Update (One Line Orchestration)
+            // ----------------------------------------------------
+            shooterSubsystem.update(
+                    x,
+                    y,
+                    manualRx,
+                    autoAimLockEnabled,
+                    activeSampleType,
+                    spinUpShooter,
+                    enableSOTM
+            );
 
-            // Subsystem Detailed Telemetry (also draws to FTC Dashboard)
-            turretShooter.sendTelemetry(telemetry);
+            // ----------------------------------------------------
+            // 4. Haptic Feedback (Gamepad Rumble) on Ready-to-Shoot
+            // ----------------------------------------------------
+            boolean readyToShoot = shooterSubsystem.isReadyToShoot();
+            if (readyToShoot && !lastReadyState) {
+                gamepad2.rumble(500); // Pulse rumble for 500ms when locked and ready
+            }
+            lastReadyState = readyToShoot;
+
+            // ----------------------------------------------------
+            // 5. Dashboard & Driver Station Telemetry Output
+            // ----------------------------------------------------
+            telemetry.addData("=== DRIVER STATUS ===", autoAimLockEnabled ? "AUTO-AIM LOCK [ON]" : "MANUAL DRIVE [OFF]");
+            telemetry.addData("Active Sample", activeSampleType.name());
+            telemetry.addData("SOTM Enabled", enableSOTM);
+            telemetry.addData("Spinup Active", spinUpShooter);
+
+            shooterSubsystem.sendTelemetry(telemetry);
+
+            telemetry.update();
+        }
+
+        if (limelight != null) {
+            limelight.stop();
         }
     }
 }
