@@ -3,7 +3,6 @@ package org.firstinspires.ftc.teamcode;
 import com.acmerobotics.dashboard.FtcDashboard;
 import com.acmerobotics.dashboard.config.Config;
 import com.acmerobotics.dashboard.telemetry.TelemetryPacket;
-import com.qualcomm.hardware.gobilda.GoBildaPinpointDriver;
 import com.qualcomm.hardware.limelightvision.LLResult;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.hardware.DcMotor;
@@ -12,9 +11,6 @@ import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 
 import org.firstinspires.ftc.robotcore.external.Telemetry;
-import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 
 /**
  * BioBuzz Fixed Forward-Facing Variable-Speed Shooter Subsystem
@@ -84,7 +80,7 @@ public class AutoAimShooter {
     public static double SMALL_SAMPLE_SLIP_FACTOR = 0.85;  // Small sample slip coefficient
     public static double LARGE_SAMPLE_SLIP_FACTOR = 0.78;  // Large sample slip coefficient
     public static boolean USE_SHOOTER_VELOCITY_PID = true;
-    public static double MAX_SHOOTER_TPS = 2500.0;         // Open-loop scaling maximum TPS
+    public static double MAX_SHOOTER_TPS = 2800.0;         // Open-loop scaling max TPS (~6000 RPM @ 28 TPR)
 
     // 5. Chassis Heading Lock PID Controller Tuning
     public static double HEADING_kP = 1.8;
@@ -102,8 +98,8 @@ public class AutoAimShooter {
 
     // 7. Readiness & Safety Tolerances
     public static double HEADING_TOLERANCE_DEG = 2.5;
-    public static double VELOCITY_TOLERANCE_TPS = 50.0;
-    public static double MIN_SHOOT_DISTANCE_IN = 20.0;
+    public static double VELOCITY_TOLERANCE_TPS = 25.0;
+    public static double MIN_SHOOT_DISTANCE_IN = 50.0;     // >= 2*deltaH/tan(60deg) (~48.7 in) so shot descends into basket
     public static double MAX_SHOOT_DISTANCE_IN = 120.0;
     public static boolean ENABLE_BASKET_ENTRY_CHECK = true;
     public static double BASKET_ENTRY_SECTOR_DEG = 75.0;
@@ -115,21 +111,17 @@ public class AutoAimShooter {
     public static boolean FIELD_CENTRIC_WHEN_LOCKED = true;
     public static double DRIVER_VIEW_HEADING_OFFSET_DEG = 90.0;
     
-    // 9. Shooter Velocity PIDF
-    public static double SHOOTER_kP = 10.0;
-    public static double SHOOTER_kI = 3.0;
+    // 9. Shooter Velocity PIDF (kF = 32767 / MAX_SHOOTER_TPS for flywheel velocity control)
+    public static double SHOOTER_kP = 2.0;
+    public static double SHOOTER_kI = 0.0;
     public static double SHOOTER_kD = 0.0;
-    public static double SHOOTER_kF = 0.0;
+    public static double SHOOTER_kF = 11.7;
 
     // ==========================================
     // HARDWARE DEVICES
     // ==========================================
-    public DcMotorEx frontLeft;
-    public DcMotorEx frontRight;
-    public DcMotorEx backLeft;
-    public DcMotorEx backRight;
+    public MecanumDrive drive;
     public DcMotorEx shooterMotor;
-    public GoBildaPinpointDriver pinpoint;
 
     // ==========================================
     // SYSTEM RUNTIME STATE
@@ -170,9 +162,13 @@ public class AutoAimShooter {
     private double globalAimRad = 0.0;
     private double headingErrorRad = 0.0;
     private double headingErrorDeg = 0.0;
-    private double prevHeadingErrorRad = 0.0;
-    private long lastLoopTimeNano = 0;
     private double autoAimRx = 0.0;
+
+    // Cached Shooter PIDF coefficients to avoid redundant Lynx bus writes
+    private double lastShooterKp = Double.NaN;
+    private double lastShooterKi = Double.NaN;
+    private double lastShooterKd = Double.NaN;
+    private double lastShooterKf = Double.NaN;
 
     // Mecanum Power Outputs
     private double frontLeftPower = 0.0;
@@ -189,13 +185,6 @@ public class AutoAimShooter {
     private SampleType currentSampleType = SampleType.SMALL;
 
     /**
-     * Helper to convert raw encoder ticks to inches using measured odometry resolution.
-     */
-    public static double rawTicksToInches(int ticks) {
-        return ticks * ODOMETRY_INCHES_PER_TICK;
-    }
-
-    /**
      * Normalizes an angle in radians to the range [-PI, PI].
      */
     public static double normalizeRadians(double radians) {
@@ -205,52 +194,28 @@ public class AutoAimShooter {
     }
 
     /**
+     * Road Runner Center-Origin to BioBuzz Bottom-Left Origin conversions
+     */
+    public static double rrToFieldX(double rrX) { return rrX + 72.0; }
+    public static double rrToFieldY(double rrY) { return rrY + 72.0; }
+    public static double fieldToRrX(double fieldX) { return fieldX - 72.0; }
+    public static double fieldToRrY(double fieldY) { return fieldY - 72.0; }
+    
+    public static com.acmerobotics.roadrunner.Pose2d fieldToRrPose(double fieldX, double fieldY, double headingDeg) {
+        return new com.acmerobotics.roadrunner.Pose2d(fieldToRrX(fieldX), fieldToRrY(fieldY), Math.toRadians(headingDeg));
+    }
+
+    /**
      * Subsystem Initialization. Configures drive motors, shooter motor, and goBILDA Pinpoint driver.
      */
-    public void init(HardwareMap hardwareMap) {
-        // 1. Initialize Mecanum Motors
-        frontLeft = hardwareMap.get(DcMotorEx.class, "frontLeft");
-        frontRight = hardwareMap.get(DcMotorEx.class, "frontRight");
-        backLeft = hardwareMap.get(DcMotorEx.class, "backLeft");
-        backRight = hardwareMap.get(DcMotorEx.class, "backRight");
-
-        frontLeft.setDirection(DcMotorSimple.Direction.REVERSE);
-        backLeft.setDirection(DcMotorSimple.Direction.REVERSE);
-        frontRight.setDirection(DcMotorSimple.Direction.FORWARD);
-        backRight.setDirection(DcMotorSimple.Direction.FORWARD);
-
-        frontLeft.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        frontRight.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        backLeft.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-        backRight.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
-
+    public void init(HardwareMap hardwareMap, MecanumDrive drive) {
+        this.drive = drive;
+        
         // 2. Initialize Shooter Motor
         shooterMotor = hardwareMap.get(DcMotorEx.class, "shooterMotor");
         shooterMotor.setDirection(DcMotorSimple.Direction.FORWARD);
         shooterMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
         shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-
-        // 3. Initialize GoBilda Pinpoint Odometry Driver
-        pinpoint = hardwareMap.get(GoBildaPinpointDriver.class, "pinpoint");
-        pinpoint.setOffsets(X_POD_OFFSET_IN, Y_POD_OFFSET_IN, DistanceUnit.INCH);
-        pinpoint.setEncoderResolution(1.0 / ODOMETRY_INCHES_PER_TICK, DistanceUnit.INCH);
-        pinpoint.setEncoderDirections(
-                GoBildaPinpointDriver.EncoderDirection.FORWARD,
-                GoBildaPinpointDriver.EncoderDirection.FORWARD
-        );
-        pinpoint.resetPosAndIMU();
-        
-        long startTime = System.currentTimeMillis();
-        while (System.currentTimeMillis() - startTime < 1500) {
-            pinpoint.update();
-            if (pinpoint.getDeviceStatus() == GoBildaPinpointDriver.DeviceStatus.READY) {
-                break;
-            }
-        }
-        
-        pinpoint.setPosition(new Pose2D(DistanceUnit.INCH, INIT_ROBOT_X, INIT_ROBOT_Y, AngleUnit.DEGREES, INIT_ROBOT_HEADING_DEG));
-
-        lastLoopTimeNano = System.nanoTime();
     }
 
     /**
@@ -265,27 +230,25 @@ public class AutoAimShooter {
      * @param enableSOTM     Whether Shoot-on-the-Move compensation is enabled
      */
     public void update(double x, double y, double manualRx, boolean autoAimLock, SampleType sampleType, boolean spinUpShooter, boolean enableSOTM) {
-        long currentNano = System.nanoTime();
-        double dt = (currentNano - lastLoopTimeNano) * 1e-9;
-        if (dt <= 0.0 || dt > 0.5) dt = 0.02; // Guard against time jumps
-        lastLoopTimeNano = currentNano;
-
         this.autoAimLockActive = autoAimLock;
         this.currentSampleType = sampleType;
 
         // ----------------------------------------------------
-        // 1. Read Odometry & Low-Pass Filter Velocities
+        // 1. Read Odometry & Low-Pass Filter Velocities via Road Runner
         // ----------------------------------------------------
-        pinpoint.update();
-        Pose2D pos = pinpoint.getPosition();
-
-        robotX = pos.getX(DistanceUnit.INCH);
-        robotY = pos.getY(DistanceUnit.INCH);
-        robotHeadingRad = pos.getHeading(AngleUnit.RADIANS);
-
-        rawVx = pinpoint.getVelX(DistanceUnit.INCH);
-        rawVy = pinpoint.getVelY(DistanceUnit.INCH);
-        rawOmega = pinpoint.getHeadingVelocity(org.firstinspires.ftc.robotcore.external.navigation.UnnormalizedAngleUnit.RADIANS);
+        com.acmerobotics.roadrunner.PoseVelocity2d robotVel = drive.updatePoseEstimate();
+        
+        robotX = rrToFieldX(drive.localizer.getPose().position.x);
+        robotY = rrToFieldY(drive.localizer.getPose().position.y);
+        robotHeadingRad = drive.localizer.getPose().heading.toDouble();
+        
+        // CRITICAL: robotVel is robot-centric. Rotate to field-centric
+        double cosH = Math.cos(robotHeadingRad);
+        double sinH = Math.sin(robotHeadingRad);
+        
+        rawVx = robotVel.linearVel.x * cosH - robotVel.linearVel.y * sinH;
+        rawVy = robotVel.linearVel.x * sinH + robotVel.linearVel.y * cosH;
+        rawOmega = robotVel.angVel;
 
         // Exponential Moving Average (EMA) Filter
         fieldVx = VELOCITY_FILTER_ALPHA * rawVx + (1.0 - VELOCITY_FILTER_ALPHA) * fieldVx;
@@ -297,9 +260,7 @@ public class AutoAimShooter {
         // ----------------------------------------------------
         double dx = SHOOTER_OFFSET_FORWARD_IN;
         double dy = SHOOTER_OFFSET_LEFT_IN;
-        double cosH = Math.cos(robotHeadingRad);
-        double sinH = Math.sin(robotHeadingRad);
-
+        
         // Global shooter position
         shooterX = robotX + dx * cosH - dy * sinH;
         shooterY = robotY + dx * sinH + dy * cosH;
@@ -324,9 +285,9 @@ public class AutoAimShooter {
         effectiveDistance = Math.hypot(targetBasket.x - predShooterX, targetBasket.y - predShooterY);
 
         // 3-Step fixed-point iteration for SOTM time-of-flight convergence
+        double launchAngleRad = Math.toRadians(LAUNCH_ANGLE_DEG);
         for (int step = 0; step < 3; step++) {
             double v0 = calculateTargetV0(effectiveDistance, targetBasket.z);
-            double launchAngleRad = Math.toRadians(LAUNCH_ANGLE_DEG);
             double v0h = v0 * Math.cos(launchAngleRad);
 
             if (v0h > 1.0) {
@@ -346,19 +307,34 @@ public class AutoAimShooter {
             effectiveDistance = Math.hypot(virtualBasketX - predShooterX, virtualBasketY - predShooterY);
         }
 
+        // Compute final launch velocity & synchronized TOF for the converged effectiveDistance
+        targetLaunchVelocityInPerSec = calculateTargetV0(effectiveDistance, targetBasket.z);
+        double finalV0h = targetLaunchVelocityInPerSec * Math.cos(launchAngleRad);
+        if (finalV0h > 1.0) {
+            timeOfFlight = (effectiveDistance / finalV0h) * TOF_DRAG_SCALAR;
+        }
+
         // ----------------------------------------------------
         // 4. Global Aim Angle & Heading PID Calculation
         // ----------------------------------------------------
-        globalAimRad = Math.atan2(virtualBasketY - predShooterY, virtualBasketX - predShooterX);
+        double relTargetX = virtualBasketX - predShooterX;
+        double relTargetY = virtualBasketY - predShooterY;
+        globalAimRad = Math.atan2(relTargetY, relTargetX);
         headingErrorRad = normalizeRadians(globalAimRad - predHeadingRad);
         headingErrorDeg = Math.toDegrees(headingErrorRad);
+
+        // Analytical target angular velocity (rad/s) for SOTM strafe tracking
+        double distSq = relTargetX * relTargetX + relTargetY * relTargetY;
+        double targetAngularVel = (distSq > 1.0)
+                ? (-relTargetX * shooterVy + relTargetY * shooterVx) / distSq
+                : 0.0;
 
         if (Math.abs(headingErrorDeg) < HEADING_DEADBAND_DEG) {
             autoAimRx = 0.0;
         } else {
             double feedforward = Math.copySign(HEADING_kS, headingErrorRad);
-            // Replace numerical derivative with IMU's filtered angular velocity
-            double rawPid = HEADING_kP * headingErrorRad + HEADING_kD * (-fieldOmega) + feedforward;
+            // Damp relative angular error rate (targetAngularVel - fieldOmega) so strafing doesn't fight tracking
+            double rawPid = HEADING_kP * headingErrorRad + HEADING_kD * (targetAngularVel - fieldOmega) + feedforward;
             
             // Note: positive rx turns robot CW (decreasing heading).
             // Positive headingErrorRad requires CCW turn (negative rx).
@@ -410,16 +386,14 @@ public class AutoAimShooter {
             backRightPower /= scale;
         }
 
-        frontLeft.setPower(frontLeftPower);
-        frontRight.setPower(frontRightPower);
-        backLeft.setPower(backLeftPower);
-        backRight.setPower(backRightPower);
+        drive.frontLeft.setPower(frontLeftPower);
+        drive.frontRight.setPower(frontRightPower);
+        drive.backLeft.setPower(backLeftPower);
+        drive.backRight.setPower(backRightPower);
 
         // ----------------------------------------------------
         // 6. Shooter Ballistics & Motor Control
         // ----------------------------------------------------
-        targetLaunchVelocityInPerSec = calculateTargetV0(effectiveDistance, targetBasket.z);
-
         if (USE_PHYSICS_MODEL) {
             double slipFactor = (sampleType == SampleType.SMALL) ? SMALL_SAMPLE_SLIP_FACTOR : LARGE_SAMPLE_SLIP_FACTOR;
             double wheelCircumference = 2.0 * Math.PI * ROLLER_RADIUS_IN;
@@ -432,12 +406,19 @@ public class AutoAimShooter {
 
         currentMotorTps = shooterMotor.getVelocity();
 
-        if (spinUpShooter) {
+        if (spinUpShooter && targetMotorTps > 0.0) {
             if (USE_SHOOTER_VELOCITY_PID) {
                 if (shooterMotor.getMode() != DcMotor.RunMode.RUN_USING_ENCODER) {
                     shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
                 }
-                shooterMotor.setVelocityPIDFCoefficients(SHOOTER_kP, SHOOTER_kI, SHOOTER_kD, SHOOTER_kF);
+                if (SHOOTER_kP != lastShooterKp || SHOOTER_kI != lastShooterKi ||
+                        SHOOTER_kD != lastShooterKd || SHOOTER_kF != lastShooterKf) {
+                    shooterMotor.setVelocityPIDFCoefficients(SHOOTER_kP, SHOOTER_kI, SHOOTER_kD, SHOOTER_kF);
+                    lastShooterKp = SHOOTER_kP;
+                    lastShooterKi = SHOOTER_kI;
+                    lastShooterKd = SHOOTER_kD;
+                    lastShooterKf = SHOOTER_kF;
+                }
                 shooterMotor.setVelocity(targetMotorTps);
             } else {
                 if (shooterMotor.getMode() != DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
@@ -447,6 +428,10 @@ public class AutoAimShooter {
                 shooterMotor.setPower(Math.max(-1.0, Math.min(1.0, scaledPower)));
             }
         } else {
+            // Switch to RUN_WITHOUT_ENCODER so ZeroPowerBehavior.FLOAT lets the flywheel coast freely
+            if (shooterMotor.getMode() != DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
+                shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            }
             shooterMotor.setPower(0.0);
         }
 
@@ -475,38 +460,40 @@ public class AutoAimShooter {
     }
 
     /**
-     * Mode B: Empirical Lookup Table (LUT) for shooter motor TPS.
+     * Mode B: Empirical Lookup Table (LUT) for shooter motor TPS (calibrated to 28 TPR direct-drive baseline).
      */
     private double getLutTps(SampleType sampleType, double distIn) {
         if (sampleType == SampleType.SMALL) {
             // Empirical Small Sample Curve (Distance in inches -> Motor TPS)
-            if (distIn <= 30.0) return 1200.0;
-            if (distIn >= 110.0) return 2400.0;
-            return 1200.0 + (distIn - 30.0) * ((2400.0 - 1200.0) / (110.0 - 30.0));
+            if (distIn <= 50.0) return 550.0;
+            if (distIn >= 110.0) return 780.0;
+            return 550.0 + (distIn - 50.0) * ((780.0 - 550.0) / (110.0 - 50.0));
         } else {
             // Empirical Large Sample Curve
-            if (distIn <= 30.0) return 1400.0;
-            if (distIn >= 110.0) return 2600.0;
-            return 1400.0 + (distIn - 30.0) * ((2600.0 - 1400.0) / (110.0 - 30.0));
+            if (distIn <= 50.0) return 600.0;
+            if (distIn >= 110.0) return 850.0;
+            return 600.0 + (distIn - 50.0) * ((850.0 - 600.0) / (110.0 - 50.0));
         }
     }
 
     /**
-     * Evaluates all 5 readiness conditions to determine if sample can be launched safely.
+     * Evaluates all readiness conditions to determine if sample can be launched safely.
      */
     private void evaluateReadiness(boolean spinUpShooter) {
+        boolean basketReady = activeBasket != null && activeBasket.isShootable;
+
         boolean headingReady = Math.abs(headingErrorDeg) < HEADING_TOLERANCE_DEG;
 
-        boolean speedReady = spinUpShooter &&
+        boolean speedReady = spinUpShooter && targetMotorTps > 0.0 &&
                 (Math.abs(currentMotorTps - targetMotorTps) < VELOCITY_TOLERANCE_TPS || !USE_SHOOTER_VELOCITY_PID);
 
         boolean distanceReady = (effectiveDistance >= MIN_SHOOT_DISTANCE_IN) &&
                 (effectiveDistance <= MAX_SHOOT_DISTANCE_IN);
 
         boolean entryAngleReady = true;
-        if (ENABLE_BASKET_ENTRY_CHECK) {
-            double dx = robotX - activeBasket.x;
-            double dy = robotY - activeBasket.y;
+        if (ENABLE_BASKET_ENTRY_CHECK && activeBasket != null) {
+            double dx = predShooterX - activeBasket.x;
+            double dy = predShooterY - activeBasket.y;
             double angleToRobotDeg = Math.toDegrees(Math.atan2(dy, dx));
             double angleDiff = Math.abs(normalizeRadians(Math.toRadians(angleToRobotDeg - activeBasket.openingDirectionDeg)));
             entryAngleReady = Math.toDegrees(angleDiff) <= BASKET_ENTRY_SECTOR_DEG;
@@ -516,7 +503,7 @@ public class AutoAimShooter {
         boolean sotmVelReady = (linearVel <= MAX_SOTM_LINEAR_VELOCITY_IN_PER_SEC) &&
                 (Math.abs(fieldOmega) <= MAX_SOTM_ANGULAR_VELOCITY_RAD_PER_SEC);
 
-        readyToShoot = headingReady && speedReady && distanceReady && entryAngleReady && sotmVelReady;
+        readyToShoot = basketReady && headingReady && speedReady && distanceReady && entryAngleReady && sotmVelReady;
     }
 
     /**
@@ -556,19 +543,6 @@ public class AutoAimShooter {
         return activeBasket;
     }
 
-    /**
-     * FTC Dashboard canvas helper to convert +X forward / +Y left field coords to +X Up / +Y Left rendering coords.
-     */
-    private double toDashX(double fieldY) {
-        return fieldY - 72.0;
-    }
-    private double toDashY(double fieldX) {
-        return 72.0 - fieldX;
-    }
-
-    /**
-     * Telemetry stream & FTC Dashboard Field Overlay Visualization.
-     */
     public void sendTelemetry(Telemetry telemetry) {
         // Send driver metrics to Driver Station / active multiple telemetry
         telemetry.addData("--- BioBuzz Shooter Status ---", readyToShoot ? "READY TO SHOOT! [OK]" : "ALIGNING / SPINNING UP...");
@@ -600,47 +574,48 @@ public class AutoAimShooter {
         packet.fieldOverlay().setStroke("#888888");
         packet.fieldOverlay().strokeRect(-72, -72, 144, 144);
 
-        // Draw Target Basket (RED_RIGHT at 84, 60 -> Dash: -12, -12)
+        // Draw Target Basket (RR Coordinates)
         packet.fieldOverlay().setStroke("#FF0000");
-        packet.fieldOverlay().strokeCircle(toDashX(activeBasket.y), toDashY(activeBasket.x), 6.0);
+        packet.fieldOverlay().strokeCircle(fieldToRrX(activeBasket.x), fieldToRrY(activeBasket.y), 6.0);
 
         // Draw Virtual SOTM Basket Crosshair
         packet.fieldOverlay().setStroke("#00FF00");
-        double dVirtX = toDashX(virtualBasketY);
-        double dVirtY = toDashY(virtualBasketX);
-        packet.fieldOverlay().strokeCircle(dVirtX, dVirtY, 3.0);
-        packet.fieldOverlay().strokeLine(dVirtX - 4, dVirtY, dVirtX + 4, dVirtY);
-        packet.fieldOverlay().strokeLine(dVirtX, dVirtY - 4, dVirtX, dVirtY + 4);
+        double rrVirtX = fieldToRrX(virtualBasketX);
+        double rrVirtY = fieldToRrY(virtualBasketY);
+        packet.fieldOverlay().strokeCircle(rrVirtX, rrVirtY, 3.0);
+        packet.fieldOverlay().strokeLine(rrVirtX - 4, rrVirtY, rrVirtX + 4, rrVirtY);
+        packet.fieldOverlay().strokeLine(rrVirtX, rrVirtY - 4, rrVirtX, rrVirtY + 4);
 
         // Draw Robot Body (18x18 in box centered at robot position)
         packet.fieldOverlay().setStroke("#0088FF");
         double halfBox = 9.0;
         double sinR = Math.sin(robotHeadingRad);
         double cosR = Math.cos(robotHeadingRad);
-        // Note: swap x/y for dash transform
+        double rrRobotX = fieldToRrX(robotX);
+        double rrRobotY = fieldToRrY(robotY);
         double[] xCorners = new double[]{
-                toDashX(robotY + (halfBox * sinR + halfBox * cosR)),
-                toDashX(robotY + (-halfBox * sinR + halfBox * cosR)),
-                toDashX(robotY + (-halfBox * sinR - halfBox * cosR)),
-                toDashX(robotY + (halfBox * sinR - halfBox * cosR))
+                rrRobotX + (halfBox * cosR - halfBox * sinR),
+                rrRobotX + (-halfBox * cosR - halfBox * sinR),
+                rrRobotX + (-halfBox * cosR + halfBox * sinR),
+                rrRobotX + (halfBox * cosR + halfBox * sinR)
         };
         double[] yCorners = new double[]{
-                toDashY(robotX + (halfBox * cosR - halfBox * sinR)),
-                toDashY(robotX + (-halfBox * cosR - halfBox * sinR)),
-                toDashY(robotX + (-halfBox * cosR + halfBox * sinR)),
-                toDashY(robotX + (halfBox * cosR + halfBox * sinR))
+                rrRobotY + (halfBox * sinR + halfBox * cosR),
+                rrRobotY + (-halfBox * sinR + halfBox * cosR),
+                rrRobotY + (-halfBox * sinR - halfBox * cosR),
+                rrRobotY + (halfBox * sinR - halfBox * cosR)
         };
         packet.fieldOverlay().strokePolygon(xCorners, yCorners);
 
         // Draw Robot Heading Vector
-        double headX = robotX + 16.0 * Math.cos(robotHeadingRad);
-        double headY = robotY + 16.0 * Math.sin(robotHeadingRad);
-        packet.fieldOverlay().strokeLine(toDashX(robotY), toDashY(robotX), toDashX(headY), toDashY(headX));
-        packet.fieldOverlay().fillCircle(toDashX(robotY), toDashY(robotX), 2.0);
+        double headX = rrRobotX + 16.0 * Math.cos(robotHeadingRad);
+        double headY = rrRobotY + 16.0 * Math.sin(robotHeadingRad);
+        packet.fieldOverlay().strokeLine(rrRobotX, rrRobotY, headX, headY);
+        packet.fieldOverlay().fillCircle(rrRobotX, rrRobotY, 2.0);
 
         // Draw Forward Aiming Ray to Target
         packet.fieldOverlay().setStroke("#FFFF00");
-        packet.fieldOverlay().strokeLine(toDashX(shooterY), toDashY(shooterX), dVirtX, dVirtY);
+        packet.fieldOverlay().strokeLine(fieldToRrX(shooterX), fieldToRrY(shooterY), rrVirtX, rrVirtY);
 
         dashboard.sendTelemetryPacket(packet);
     }

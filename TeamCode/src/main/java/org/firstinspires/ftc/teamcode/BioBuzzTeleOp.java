@@ -1,12 +1,11 @@
 package org.firstinspires.ftc.teamcode;
 
+import com.qualcomm.hardware.limelightvision.Limelight3A;
+import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.hardware.limelightvision.Limelight3A;
 
-import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
-import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
+import java.util.List;
 
 /**
  * BioBuzz FTC TeleOp Mode.
@@ -42,11 +41,20 @@ public class BioBuzzTeleOp extends LinearOpMode {
     @Override
     public void runOpMode() {
         shooterSubsystem = new AutoAimShooter();
-        shooterSubsystem.init(hardwareMap);
+        
+        com.acmerobotics.roadrunner.Pose2d startPose = AutoAimShooter.fieldToRrPose(
+                AutoAimShooter.INIT_ROBOT_X,
+                AutoAimShooter.INIT_ROBOT_Y,
+                AutoAimShooter.INIT_ROBOT_HEADING_DEG
+        );
+        MecanumDrive drive = new MecanumDrive(hardwareMap, startPose);
+        
+        shooterSubsystem.init(hardwareMap, drive);
 
-        // Optimize performance using Lynx Bulk Caching (AUTO mode)
-        for (com.qualcomm.hardware.lynx.LynxModule module : hardwareMap.getAll(com.qualcomm.hardware.lynx.LynxModule.class)) {
-            module.setBulkCachingMode(com.qualcomm.hardware.lynx.LynxModule.BulkCachingMode.AUTO);
+        // Optimize performance using Lynx Bulk Caching (MANUAL mode, cleared once per loop)
+        List<LynxModule> allHubs = hardwareMap.getAll(LynxModule.class);
+        for (LynxModule module : allHubs) {
+            module.setBulkCachingMode(LynxModule.BulkCachingMode.MANUAL);
         }
 
         // Optional Limelight 3A Vision Hook
@@ -102,15 +110,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
             boolean currentGamepad2B = gamepad2.b;
             boolean spinUpShooter = (gamepad2.right_trigger > 0.2) || currentGamepad2B;
 
-            // Left Bumper: Reset Pinpoint Pose to Initial Match Pose (138.0, 30.2, 180.0 deg)
+            // Left Bumper: Reset Pinpoint Pose to Initial Match Pose
             boolean currentLeftBumper = gamepad2.left_bumper;
             if (currentLeftBumper && !lastGamepad2LeftBumper) {
-                if (shooterSubsystem.pinpoint != null) {
-                    shooterSubsystem.pinpoint.setPosition(new Pose2D(
-                            DistanceUnit.INCH,
+                if (shooterSubsystem.drive != null) {
+                    shooterSubsystem.drive.localizer.setPose(AutoAimShooter.fieldToRrPose(
                             AutoAimShooter.INIT_ROBOT_X,
                             AutoAimShooter.INIT_ROBOT_Y,
-                            AngleUnit.DEGREES,
                             AutoAimShooter.INIT_ROBOT_HEADING_DEG
                     ));
                 }
@@ -125,14 +131,14 @@ public class BioBuzzTeleOp extends LinearOpMode {
             }
 
             // ----------------------------------------------------
-            // 3. Clear Bulk Cache (MANUAL mode if used) or let AUTO handle it
+            // 3. Clear Bulk Cache (MANUAL mode: once per loop)
             // ----------------------------------------------------
-            for (com.qualcomm.hardware.lynx.LynxModule module : hardwareMap.getAll(com.qualcomm.hardware.lynx.LynxModule.class)) {
+            for (LynxModule module : allHubs) {
                 module.clearBulkCache();
             }
 
             // ----------------------------------------------------
-            // 3. Subsystem Frame Update (One Line Orchestration)
+            // 4. Subsystem Frame Update (One Line Orchestration)
             // ----------------------------------------------------
             shooterSubsystem.update(
                     x,
@@ -145,7 +151,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
             );
 
             // ----------------------------------------------------
-            // 4. Haptic Feedback (Gamepad Rumble) on Ready-to-Shoot
+            // 5. Haptic Feedback (Gamepad Rumble) on Ready-to-Shoot
             // ----------------------------------------------------
             boolean readyToShoot = shooterSubsystem.isReadyToShoot();
             if (readyToShoot && !lastReadyState) {
@@ -154,7 +160,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
             lastReadyState = readyToShoot;
 
             // ----------------------------------------------------
-            // 5. Driver Station Telemetry Output
+            // 6. Driver Station Telemetry Output
             // ----------------------------------------------------
             telemetry.addData("=== DRIVER STATUS ===", autoAimLockEnabled ? "AUTO-AIM LOCK [ON]" : "MANUAL DRIVE [OFF]");
             telemetry.addData("Active Sample", activeSampleType.name());

@@ -19,7 +19,7 @@ flowchart TD
     C -->|"Auto-Aim Rx Command"| B
     B -->|"4 Wheel Motor Powers"| J["Mecanum Hardware Motors"]
     I -->|"Target TPS Command"| K["Shooter Motor Hardware"]
-    G -->|"Check 5 Readiness Conditions"| L["isReadyToShoot() -> Gamepad Rumble"]
+    G -->|"Check Readiness Conditions"| L["isReadyToShoot() -> Gamepad Rumble"]
 ```
 
 ---
@@ -81,7 +81,7 @@ flowchart TD
 3. 在右側選單找到 `@Config` 類別 **`AutoAimShooter`**。
 4. **防卡牆測試程序 (Wall Avoidance Procedure)**：
    - 機器人貼牆擺放於 `(138.0, 30.2, 180.0°)` 後，先按下 **`INIT`** 與 **`START`**，使 Pinpoint 定位電腦完成精確初始位姿設定。
-   - 由於機器人開局貼緊右側圍牆 (`X = 144.0`)，直接原地方向旋轉會卡到圍牆。請先使用 `gamepad2.left_stick` 向左平移 **5 英吋 (沿 -X 軸)** 至 **`(133.0, 30.2, 180.0°)`**。
+   - 由於機器人開局貼緊右側圍牆 (`X = 144.0`)，直接原地方向旋轉會卡到圍牆。此時自動瞄準尚未開啟，底盤為**機器人座標系 (Robot-Centric)**，車頭朝向 `-X (180.0°)`，請先將 `gamepad2.left_stick` **向前推（上推）**使機器人沿 `-X` 軸離開牆面 **5 英吋** 至 **`(133.0, 30.2, 180.0°)`**。
    - 到位後再按下 **`gamepad2.x`** 啟動底盤自動瞄準航向鎖定進行 PID 調校。
 
 ### 數據自我檢驗與即時驗證 (Sanity Check)：
@@ -100,8 +100,8 @@ flowchart TD
 ## Step 5：第一階段射擊實測——靜態大/小 Sample 轉速調校
 
 1. 在 Dashboard 中設定 **`USE_PHYSICS_MODEL = true`**。
-2. 讓機器人靜止於距離籃筐 40"、60"、80" 處。
-3. 按下 `gamepad2.a` 切換 Sample 尺寸（`SMALL` 或 `LARGE`），按住 `gamepad2.right_trigger` 啟動發射馬達。
+2. 讓機器人靜止於距離籃筐 **55"、70"、90"** 處（註：在出球仰角 `60°`、高度差 `42.2"` 條件下，距離需大於 `~48.7"` 球體才會於下降段入筐，因此 `MIN_SHOOT_DISTANCE_IN` 預設為 `50.0"`）。
+3. 按下 `gamepad2.a` 切換 Sample 尺寸（`SMALL` 或 `LARGE`），按住 `gamepad2.right_trigger` 啟動發射馬達（飛輪速度控制預設 `SHOOTER_kF = 11.7`、`SHOOTER_kP = 2.0`、`SHOOTER_kI = 0.0`）。
 4. **摩擦滑移係數調校**：
    - **`SMALL_SAMPLE_SLIP_FACTOR`**（預設 `0.85`）：若小球落點偏短，調低此值（提升馬達目標轉速）；若落點過遠則調高。
    - **`LARGE_SAMPLE_SLIP_FACTOR`**（預設 `0.78`）：同理調校大球落點。
@@ -127,12 +127,18 @@ flowchart TD
 ## Step 7：3 行代碼整合教學 + 排錯表 + Limelight 3A 擴充指南
 
 ### 1. 將本 subsystem 整合進你自己的 TeleOp
-在你的 OpMode 中只需 3 行即可完成整合：
+在你的 OpMode 中只需以下幾行即可完成整合：
 
 ```java
-// 1. 宣告與初始化
+// 1. 宣告與初始化（透過 Road Runner MecanumDrive + PinpointLocalizer）
+com.acmerobotics.roadrunner.Pose2d startPose = AutoAimShooter.fieldToRrPose(
+        AutoAimShooter.INIT_ROBOT_X,
+        AutoAimShooter.INIT_ROBOT_Y,
+        AutoAimShooter.INIT_ROBOT_HEADING_DEG
+);
+MecanumDrive drive = new MecanumDrive(hardwareMap, startPose);
 AutoAimShooter shooter = new AutoAimShooter();
-shooter.init(hardwareMap);
+shooter.init(hardwareMap, drive);
 
 // 2. 在 loop / while(opModeIsActive) 中單行呼叫全功能更新
 shooter.update(gamepad2.left_stick_x, -gamepad2.left_stick_y, gamepad2.right_stick_x, autoAimLock, sampleType, spinUp, enableSOTM);
