@@ -27,10 +27,10 @@ public class AutoAimShooter {
     }
 
     public enum BasketTarget {
-        RED_RIGHT(84.0, 60.0, 56.0, 0.0, true),
-        RED_LEFT(84.0, 84.0, 56.0, 180.0, false),
-        BLUE_RIGHT(60.0, 60.0, 56.0, 0.0, false),
-        BLUE_LEFT(60.0, 84.0, 56.0, 180.0, false);
+        RED_RIGHT(60.0, 84.0, 56.0, 180.0, true),   // Opening faces Right (-X = 180°)
+        RED_LEFT(60.0, 60.0, 56.0, 0.0, false),     // Opening faces Left (+X = 0°)
+        BLUE_RIGHT(84.0, 84.0, 56.0, 180.0, false),
+        BLUE_LEFT(84.0, 60.0, 56.0, 0.0, false);
 
         public double x;
         public double y;
@@ -55,23 +55,23 @@ public class AutoAimShooter {
     // FTC DASHBOARD TUNABLE PARAMETERS (@Config)
     // ==========================================
 
-    // 1. Initial Robot Pose (Inches & Degrees)
-    public static double INIT_ROBOT_X = 138.0;
-    public static double INIT_ROBOT_Y = 30.2;
-    public static double INIT_ROBOT_HEADING_DEG = 180.0;
+    // 1. Initial Robot Pose (Top-Right Origin (0,0), +X = Left 0°, +Y = Down +90°)
+    public static double INIT_ROBOT_X = 6.0;
+    public static double INIT_ROBOT_Y = 113.8;
+    public static double INIT_ROBOT_HEADING_DEG = 0.0; // Facing Left (+X)
 
-    // 2. Odometry Parameters (goBILDA Pinpoint)
-    public static double ODOMETRY_INCHES_PER_TICK = 40.0 / 23919.0; // Measured: 40 inches = 23919 ticks
-    public static double X_POD_OFFSET_IN = 1.5;   // Pod X: 1.5 in Left of center
-    public static double Y_POD_OFFSET_IN = -3.5;  // Pod Y: 3.5 in Behind center
+    // 2. Odometry Parameters (goBILDA Pinpoint — PushTest resolution strictly locked)
+    public static double ODOMETRY_INCHES_PER_TICK = 40.0 / 23919.0; // PushTest measured: 0.00167231071 in/tick
+    public static double X_POD_OFFSET_IN = 1.67;   // Odo Pod <2> (X-Pod): 1.67 in (42.40 mm) Left of chassis center
+    public static double Y_POD_OFFSET_IN = 2.46;   // Odo Pod <1> (Y-Pod): 2.46 in (62.40 mm) Forward of chassis center
 
-    // 3. Fixed Shooter Mechanical Parameters (Extracted from bot.3mf CAD)
-    public static double SHOOTER_OFFSET_FORWARD_IN = -1.42; // Shooter center is 1.417 in behind robot center
-    public static double SHOOTER_OFFSET_LEFT_IN = 0.00;    // Laterally centered
-    public static double ROLLER_RADIUS_IN = 1.89;          // GoBilda 96mm Rhino Wheel (48mm radius)
+    // 3. Fixed Shooter Mechanical Parameters (Extracted from main bot v2.3mf CAD)
+    public static double SHOOTER_OFFSET_FORWARD_IN = 1.42; // Turret/Shooter pivot is 1.417 in (36.00 mm) forward of chassis center
+    public static double SHOOTER_OFFSET_LEFT_IN = 0.00;    // Laterally centered (-0.008 in / -0.20 mm)
+    public static double ROLLER_RADIUS_IN = 1.89;          // goBILDA 96mm Rhino Wheel (48.00 mm = 1.8898 in radius)
     public static double SHOOTER_GEAR_RATIO = 1.0;         // Direct drive 1:1
-    public static double SHOOTER_RELEASE_HEIGHT_IN = 13.80;// Top wheel release height
-    public static double LAUNCH_ANGLE_DEG = 60.0;          // Launch hood angle
+    public static double SHOOTER_RELEASE_HEIGHT_IN = 11.82;// Ball center height at Part 6 ramp exit (ramp top 11.29", axle 11.54", wheel top 13.43")
+    public static double LAUNCH_ANGLE_DEG = 67.0;          // Part 6 launch ramp exit angle (67.00° above horizontal)
     public static double SHOOTER_MOTOR_TICKS_PER_REV = 28.0; // HD Hex / Yellowjacket 1:1 encoder ticks
     public static double G_IN_PER_SEC2 = 386.09;           // Acceleration of gravity (in/s^2)
 
@@ -99,7 +99,7 @@ public class AutoAimShooter {
     // 7. Readiness & Safety Tolerances
     public static double HEADING_TOLERANCE_DEG = 2.5;
     public static double VELOCITY_TOLERANCE_TPS = 25.0;
-    public static double MIN_SHOOT_DISTANCE_IN = 50.0;     // >= 2*deltaH/tan(60deg) (~48.7 in) so shot descends into basket
+    public static double MIN_SHOOT_DISTANCE_IN = 40.0;     // >= 2*deltaH/tan(67deg) (~37.5 in) so shot descends into basket
     public static double MAX_SHOOT_DISTANCE_IN = 120.0;
     public static boolean ENABLE_BASKET_ENTRY_CHECK = true;
     public static double BASKET_ENTRY_SECTOR_DEG = 75.0;
@@ -109,7 +109,7 @@ public class AutoAimShooter {
     // 8. Joystick Options
     public static double JOYSTICK_DEADBAND = 0.05;
     public static boolean FIELD_CENTRIC_WHEN_LOCKED = true;
-    public static double DRIVER_VIEW_HEADING_OFFSET_DEG = 90.0;
+    public static double DRIVER_VIEW_HEADING_OFFSET_DEG = -90.0; // Driver faces Up (-Y = -90° in Top-Right origin frame)
     
     // 9. Shooter Velocity PIDF (kF = 32767 / MAX_SHOOTER_TPS for flywheel velocity control)
     public static double SHOOTER_kP = 2.0;
@@ -153,9 +153,9 @@ public class AutoAimShooter {
     private double predShooterY = 0.0;
 
     // Virtual Target Basket (SOTM)
-    private double virtualBasketX = 84.0;
-    private double virtualBasketY = 60.0;
-    private double effectiveDistance = 61.68;
+    private double virtualBasketX = 60.0;
+    private double virtualBasketY = 84.0;
+    private double effectiveDistance = 56.14;
     private double timeOfFlight = 0.3;
 
     // Aiming & Heading Control
@@ -194,7 +194,7 @@ public class AutoAimShooter {
     }
 
     /**
-     * Road Runner Center-Origin to BioBuzz Bottom-Left Origin conversions
+     * Road Runner Center-Origin [-72, +72] to BioBuzz Top-Right Origin [0, 144] conversions
      */
     public static double rrToFieldX(double rrX) { return rrX + 72.0; }
     public static double rrToFieldY(double rrY) { return rrY + 72.0; }
@@ -204,6 +204,12 @@ public class AutoAimShooter {
     public static com.acmerobotics.roadrunner.Pose2d fieldToRrPose(double fieldX, double fieldY, double headingDeg) {
         return new com.acmerobotics.roadrunner.Pose2d(fieldToRrX(fieldX), fieldToRrY(fieldY), Math.toRadians(headingDeg));
     }
+
+    /**
+     * FTC Dashboard FieldOverlay mapping (Canvas origin at field center, +X = Up, +Y = Left)
+     */
+    private static double toDashX(double fieldY) { return 72.0 - fieldY; } // Up = +72, Down = -72
+    private static double toDashY(double fieldX) { return fieldX - 72.0; } // Left = +72, Right = -72
 
     /**
      * Subsystem Initialization. Configures drive motors, shooter motor, and goBILDA Pinpoint driver.
@@ -567,55 +573,61 @@ public class AutoAimShooter {
         packet.put("AutoAim RX", autoAimRx);
         packet.put("Effective Distance", effectiveDistance);
         
-        // Render Field Overlay on FTC Dashboard
+        // Render Field Overlay on FTC Dashboard (Canvas +X = Up, +Y = Left)
         packet.fieldOverlay().setStrokeWidth(1);
 
         // Draw Field Perimeter (144x144 in -> centered at 0,0)
         packet.fieldOverlay().setStroke("#888888");
         packet.fieldOverlay().strokeRect(-72, -72, 144, 144);
 
-        // Draw Target Basket (RR Coordinates)
+        // Draw Target Basket
         packet.fieldOverlay().setStroke("#FF0000");
-        packet.fieldOverlay().strokeCircle(fieldToRrX(activeBasket.x), fieldToRrY(activeBasket.y), 6.0);
+        packet.fieldOverlay().strokeCircle(toDashX(activeBasket.y), toDashY(activeBasket.x), 6.0);
 
         // Draw Virtual SOTM Basket Crosshair
         packet.fieldOverlay().setStroke("#00FF00");
-        double rrVirtX = fieldToRrX(virtualBasketX);
-        double rrVirtY = fieldToRrY(virtualBasketY);
-        packet.fieldOverlay().strokeCircle(rrVirtX, rrVirtY, 3.0);
-        packet.fieldOverlay().strokeLine(rrVirtX - 4, rrVirtY, rrVirtX + 4, rrVirtY);
-        packet.fieldOverlay().strokeLine(rrVirtX, rrVirtY - 4, rrVirtX, rrVirtY + 4);
+        double dashVirtX = toDashX(virtualBasketY);
+        double dashVirtY = toDashY(virtualBasketX);
+        packet.fieldOverlay().strokeCircle(dashVirtX, dashVirtY, 3.0);
+        packet.fieldOverlay().strokeLine(dashVirtX - 4, dashVirtY, dashVirtX + 4, dashVirtY);
+        packet.fieldOverlay().strokeLine(dashVirtX, dashVirtY - 4, dashVirtX, dashVirtY + 4);
 
-        // Draw Robot Body (18x18 in box centered at robot position)
+        // Draw Robot Body (18x18 in box computed in field coordinates, then mapped to Dashboard canvas)
         packet.fieldOverlay().setStroke("#0088FF");
         double halfBox = 9.0;
         double sinR = Math.sin(robotHeadingRad);
         double cosR = Math.cos(robotHeadingRad);
-        double rrRobotX = fieldToRrX(robotX);
-        double rrRobotY = fieldToRrY(robotY);
-        double[] xCorners = new double[]{
-                rrRobotX + (halfBox * cosR - halfBox * sinR),
-                rrRobotX + (-halfBox * cosR - halfBox * sinR),
-                rrRobotX + (-halfBox * cosR + halfBox * sinR),
-                rrRobotX + (halfBox * cosR + halfBox * sinR)
+        double[] fieldXCorners = new double[]{
+                robotX + (halfBox * cosR - halfBox * sinR),
+                robotX + (-halfBox * cosR - halfBox * sinR),
+                robotX + (-halfBox * cosR + halfBox * sinR),
+                robotX + (halfBox * cosR + halfBox * sinR)
         };
-        double[] yCorners = new double[]{
-                rrRobotY + (halfBox * sinR + halfBox * cosR),
-                rrRobotY + (-halfBox * sinR + halfBox * cosR),
-                rrRobotY + (-halfBox * sinR - halfBox * cosR),
-                rrRobotY + (halfBox * sinR - halfBox * cosR)
+        double[] fieldYCorners = new double[]{
+                robotY + (halfBox * sinR + halfBox * cosR),
+                robotY + (-halfBox * sinR + halfBox * cosR),
+                robotY + (-halfBox * sinR - halfBox * cosR),
+                robotY + (halfBox * sinR - halfBox * cosR)
         };
-        packet.fieldOverlay().strokePolygon(xCorners, yCorners);
+        double[] dashXCorners = new double[4];
+        double[] dashYCorners = new double[4];
+        for (int i = 0; i < 4; i++) {
+            dashXCorners[i] = toDashX(fieldYCorners[i]);
+            dashYCorners[i] = toDashY(fieldXCorners[i]);
+        }
+        packet.fieldOverlay().strokePolygon(dashXCorners, dashYCorners);
 
         // Draw Robot Heading Vector
-        double headX = rrRobotX + 16.0 * Math.cos(robotHeadingRad);
-        double headY = rrRobotY + 16.0 * Math.sin(robotHeadingRad);
-        packet.fieldOverlay().strokeLine(rrRobotX, rrRobotY, headX, headY);
-        packet.fieldOverlay().fillCircle(rrRobotX, rrRobotY, 2.0);
+        double dashRobotX = toDashX(robotY);
+        double dashRobotY = toDashY(robotX);
+        double fieldHeadX = robotX + 16.0 * cosR;
+        double fieldHeadY = robotY + 16.0 * sinR;
+        packet.fieldOverlay().strokeLine(dashRobotX, dashRobotY, toDashX(fieldHeadY), toDashY(fieldHeadX));
+        packet.fieldOverlay().fillCircle(dashRobotX, dashRobotY, 2.0);
 
         // Draw Forward Aiming Ray to Target
         packet.fieldOverlay().setStroke("#FFFF00");
-        packet.fieldOverlay().strokeLine(fieldToRrX(shooterX), fieldToRrY(shooterY), rrVirtX, rrVirtY);
+        packet.fieldOverlay().strokeLine(toDashX(shooterY), toDashY(shooterX), dashVirtX, dashVirtY);
 
         dashboard.sendTelemetryPacket(packet);
     }

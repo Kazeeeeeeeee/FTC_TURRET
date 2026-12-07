@@ -42,34 +42,36 @@ flowchart TD
 
 ---
 
-## Step 2：核對已內建數據 & 最後 2 個實機確認項目
+## Step 2：核對已內建數據 (`main bot v2.3mf`) & 實機確認項目
 
-系統已將 3D CAD 模型尺寸、場地邊界與測得之定位解析度寫入代碼：
+系統已由 3D CAD (`main bot v2.3mf`) 提取最新機構尺寸（軸向驗證：`CAD -X = Robot +Forward`、`CAD -Y = Robot +Left`、`CAD +Z = Robot +Up`），並套用**右上角原點 `(0.0, 0.0)`** 場地座標系與實測 PushTest 定位解析度：
 
-### 1. 已內建寫死參數 (Pre-Configured Constants)
+### 1. 已內建參數 (Pre-Configured Constants)
 | 參數名稱 | 內建數值 | 單位 | 說明 |
 | :--- | :--- | :--- | :--- |
-| **場地邊界 (Field Bounds)** | `(0.0, 0.0)` 到 `(144.0, 144.0)` | Inches | 左下角原點，+X 朝右，+Y 朝上 |
-| **開局初始座標 (Init Pose)** | `X = 138.0, Y = 30.2, Heading = 180.0°` | Inches / Degrees | 車頭朝左 (-X) |
-| **目標籃筐 (`RED_RIGHT`)** | `X = 84.0, Y = 60.0, Z = 56.0` | Inches | 開口朝右 `0°` (`isShootable = true`) |
-| **Pinpoint Pod 偏移量** | `X_POD = 1.5, Y_POD = -3.5` | Inches | X 輪在中心左方 1.5"，Y 輪在中心後方 3.5" |
-| **測量 Odometry 解析度** | `40.0 / 23919.0` (~`0.0016723`) | Inches / Tick | 實測 40 英吋等於 23,919 Ticks |
-| **發射器機構偏移 (CAD)** | `OFFSET_FORWARD = -1.42, OFFSET_LEFT = 0.00` | Inches | 發射器中心位於底盤中心後方 1.417" |
-| **發射輪半徑 (Rhino Wheel)** | `1.89` | Inches | GoBilda 96mm 外徑 Rhino Wheel (半徑 48mm) |
-| **發射器出球高度** | `13.80` | Inches | 頂部發射輪出口高度 |
+| **場地邊界 (Field Bounds)** | `(0.0, 0.0)` 到 `(144.0, 144.0)` | Inches | **右上角原點**，+X 朝左 (`0°`)，+Y 朝下 (`+90°`)，-X 朝右 (`180°`)，-Y 朝上 (`-90°`) |
+| **開局初始座標 (Init Pose)** | `X = 6.0, Y = 113.8, Heading = 0.0°` | Inches / Degrees | 車頭朝左 (`+X`)；Road Runner 對應 `(-66.0, 41.8, 0.0°)` |
+| **目標籃筐 (`RED_RIGHT`)** | `X = 60.0, Y = 84.0, Z = 56.0` | Inches | 開口朝右 `180.0°` (`-X`, `isShootable = true`)；Road Runner 對應 `(-12.0, 12.0)` |
+| **Pinpoint Pod 偏移量 (`main bot v2`)** | `X_POD = 1.67, Y_POD = 2.46` | Inches | X 輪在中心左方 `1.67"` (`42.4 mm`)，Y 輪在中心前方 `2.46"` (`62.4 mm`) |
+| **測量 Odometry 解析度 (PushTest 鎖定)** | `40.0 / 23919.0` (~`0.00167231`) | Inches / Tick | 實測 40 英吋等於 23,919 Ticks（嚴格鎖定，不以 CAD 覆寫） |
+| **發射器機構偏移 (`main bot v2`)** | `OFFSET_FORWARD = +1.42, OFFSET_LEFT = 0.00` | Inches | 發射器/炮臺中心位於底盤中心前方 `1.417"` (`36.0 mm`)、左右置中 |
+| **發射輪半徑 (Rhino Wheel)** | `1.89` | Inches | goBILDA 96mm 外徑 Rhino Wheel（半徑 `48.0 mm` / `1.8898"`） |
+| **發射器出球高度 (`main bot v2`)** | `11.82` | Inches | `Part 6` 坡道出口球心高度（`300.3 mm`；輪底 `9.65"`、輪軸 `11.54"`、輪頂 `13.43"`） |
+| **發射仰角 (`main bot v2`)** | `67.0` | Degrees | 由 `Part 6` 發射導引坡道平面實測得出之出口切線角 (`67.00°`) |
+| **Limelight 3A 安裝位姿 (參考)** | `Fwd = -0.39, Left = -4.24, H = 16.26, Pitch = +40.0°` | Inches / Degrees | 鏡頭朝正前方 (`+Forward`) 仰角 `+40.0°`，位於中心右方 `4.24"` (`107.7 mm`) |
 
-### 2. 僅剩 2 個實機需確認項目 (On-Robot Verification Items)
-在 `AutoAimShooter.java` 中核對並調整以下 2 個參數：
-1. **`LAUNCH_ANGLE_DEG`**（預設 `60.0`）：實體導引罩（Hood）的出球仰角。
-2. **`SHOOTER_MOTOR_TICKS_PER_REV`**（預設 `28.0`）：發射馬達每圈 Tick 數（例如 REV HD Hex 直驅為 28 Ticks/Rev）。
+### 2. 實機確認項目 (On-Robot Verification Items)
+在 `AutoAimShooter.java` 中核對以下項目：
+1. **`SHOOTER_MOTOR_TICKS_PER_REV`**（預設 `28.0`）：發射馬達每圈 Tick 數（例如 REV HD Hex / goBILDA 5203 直驅為 `28.0` Ticks/Rev）。
+2. **`LAUNCH_ANGLE_DEG`**（預設 `67.0`）：已由 `main bot v2.3mf` 的 `Part 6` 坡道提取，實測射擊時可視球體壓縮彈性於 Dashboard 微調。
 
 ---
 
 ## Step 3：每次上場前的「擺車對位」標準動作
 
-1. 將機器人擺設於 **紅隊右側開局位置**。
-2. **對位基準**：機器人中心點對準場地座標 `(X = 138.0 in, Y = 30.2 in)`。
-3. **車頭方向**：車頭正面精確指向**正左方 (`180.0°` / -X 方向)**。
+1. 將機器人擺設於 **紅隊右側開局位置**（貼緊右側圍牆 `X = 0.0`）。
+2. **對位基準**：機器人中心點對準場地座標 `(X = 6.0 in, Y = 113.8 in)`（Road Runner 座標 `(-66.0, 41.8)`）。
+3. **車頭方向**：車頭正面（發射器與 Limelight 朝向）精確指向**正左方 (`0.0°` / +X 方向)**。
 4. 確定車頭對準後，按下 Driver Station 上的 **`INIT`** 按鈕。Pinpoint 定位電腦將自動清零並校準初始座標與 IMU 航向。
 
 ---
@@ -80,14 +82,14 @@ flowchart TD
 2. 開啟瀏覽器進入 **`http://192.168.43.1:8080/dash`**。
 3. 在右側選單找到 `@Config` 類別 **`AutoAimShooter`**。
 4. **防卡牆測試程序 (Wall Avoidance Procedure)**：
-   - 機器人貼牆擺放於 `(138.0, 30.2, 180.0°)` 後，先按下 **`INIT`** 與 **`START`**，使 Pinpoint 定位電腦完成精確初始位姿設定。
-   - 由於機器人開局貼緊右側圍牆 (`X = 144.0`)，直接原地方向旋轉會卡到圍牆。此時自動瞄準尚未開啟，底盤為**機器人座標系 (Robot-Centric)**，車頭朝向 `-X (180.0°)`，請先將 `gamepad2.left_stick` **向前推（上推）**使機器人沿 `-X` 軸離開牆面 **5 英吋** 至 **`(133.0, 30.2, 180.0°)`**。
+   - 機器人貼緊右側圍牆 (`X = 0.0`) 擺放於 **`(6.0, 113.8, 0.0°)`**（Road Runner `(-66.0, 41.8, 0.0°)`）後，先按下 **`INIT`** 與 **`START`**，使 Pinpoint 定位電腦完成精確初始位姿設定。
+   - 由於機器人開局貼緊右側圍牆，直接原地旋轉會卡到圍牆。此時自動瞄準尚未開啟，底盤為**機器人座標系 (Robot-Centric)**，車頭朝向 `+X (0.0°)`，請先將 `gamepad2.left_stick` **向前推（上推）**使機器人沿 `+X` 軸向左前進 **5 英吋** 至 **`(11.0, 113.8, 0.0°)`**（Road Runner `(-61.0, 41.8, 0.0°)`）。
    - 到位後再按下 **`gamepad2.x`** 啟動底盤自動瞄準航向鎖定進行 PID 調校。
 
 ### 數據自我檢驗與即時驗證 (Sanity Check)：
-- **機器人中心 `(133.0, 30.2)` 至籃筐 `RED_RIGHT (84.0, 60.0)`**：距離約 **`57.35 inches`**，全域角度約 **`148.69°`**，航向偏差約 **`-31.31°`**。
-- **算入發射器機構偏移 `SHOOTER_OFFSET_FORWARD_IN = -1.42 in`（發射器實際位置 `134.42, 30.2`）**：有效距離約 **`58.57 inches`**，全域角度約 **`149.42°`**，航向偏差約 **`-30.58°`**。
-- **動作驗證**：按下 **`gamepad2.x`** 後，車頭應**自動順時針（向右）旋轉約 30.6° ~ 31.3°**精確對準籃筐，且旋轉過程中完全不會刮擦右側圍牆。
+- **機器人中心 `(11.0, 113.8)` 至籃筐 `RED_RIGHT (60.0, 84.0)`**：距離約 **`57.35 inches`**，全域角度約 **`-31.31°`**，航向偏差約 **`-31.31°`**。
+- **算入發射器機構偏移 `SHOOTER_OFFSET_FORWARD_IN = +1.42 in, SHOOTER_OFFSET_LEFT_IN = 0.00 in`（發射器實際位置 `12.42, 113.80`）**：有效距離約 **`56.14 inches`**，全域角度約 **`-32.06°`**，航向偏差約 **`-32.06°`**。
+- **動作驗證**：按下 **`gamepad2.x`** 後，車頭應**自動順時針（向右）旋轉約 31.3° ~ 32.1°**精確對準籃筐，且旋轉過程中完全不會刮擦右側圍牆 (`X = 0.0`)。
 
 ### Dashboard PID 調校參數：
 - **`HEADING_kP`**（預設 `1.8`）：比例增益。若旋轉不足增加此值；若產生劇烈震盪則調小。
@@ -100,7 +102,7 @@ flowchart TD
 ## Step 5：第一階段射擊實測——靜態大/小 Sample 轉速調校
 
 1. 在 Dashboard 中設定 **`USE_PHYSICS_MODEL = true`**。
-2. 讓機器人靜止於距離籃筐 **55"、70"、90"** 處（註：在出球仰角 `60°`、高度差 `42.2"` 條件下，距離需大於 `~48.7"` 球體才會於下降段入筐，因此 `MIN_SHOOT_DISTANCE_IN` 預設為 `50.0"`）。
+2. 讓機器人靜止於距離籃筐 **45"、60"、80"** 處（註：在出球仰角 `67.0°`、高度差 `44.18"` 條件下，距離需大於 `~37.5"` 球體才會於下降段入筐，因此 `MIN_SHOOT_DISTANCE_IN` 預設為 `40.0"`）。
 3. 按下 `gamepad2.a` 切換 Sample 尺寸（`SMALL` 或 `LARGE`），按住 `gamepad2.right_trigger` 啟動發射馬達（飛輪速度控制預設 `SHOOTER_kF = 11.7`、`SHOOTER_kP = 2.0`、`SHOOTER_kI = 0.0`）。
 4. **摩擦滑移係數調校**：
    - **`SMALL_SAMPLE_SLIP_FACTOR`**（預設 `0.85`）：若小球落點偏短，調低此值（提升馬達目標轉速）；若落點過遠則調高。
@@ -113,9 +115,9 @@ flowchart TD
 
 1. 在 Dashboard 中確認 **`ENABLE_SHOOT_ON_THE_MOVE = true`**。
 2. 駕駛員使用 `gamepad2.left_stick` 控制機器人進行前後左右平移，同時按下 `gamepad2.x` 保持航向鎖定。
-3. 觀察 FTC Dashboard **Field View 視覺化圖表**：
+3. 觀察 FTC Dashboard **Field View 視覺化圖表**（已透過 `toDashX(fieldY) = 72 - fieldY`、`toDashY(fieldX) = fieldX - 72` 對應至 Dashboard 畫布）：
    - 藍色正方形：機器人車身與航向箭頭。
-   - 紅色圓圈：籃筐實體位置 `(84.0, 60.0)`。
+   - 紅色圓圈：籃筐實體位置 `(60.0, 84.0)`。
    - **綠色十字準星**：SOTM 計算出之**虛擬籃筐目標 (Virtual Basket)**。
 4. **SOTM 即時調校參數**：
    - **`LATENCY_COMPENSATION_SEC`**（預設 `0.08` s / 80ms）：系統感測與致動器延遲預測時間。若移動中發射總是落後於運動方向，調大此值。
@@ -161,6 +163,8 @@ if (shooter.isReadyToShoot()) {
 ---
 
 ### 3. Limelight 3A 未來模組擴充指南 (Limelight 3A Expansion)
+
+根據 `main bot v2.3mf` CAD 實測，**Limelight 3A (`id=60`)** 安裝於底盤中心 `Forward = -0.39 in (-9.84 mm)`、`Left = -4.24 in (-107.70 mm)`（中心右方）、高度 `16.26 in (413.07 mm)`，鏡頭朝正前方 (`+Forward`) 且向上仰角 **`+40.00°`**。
 
 本系統已於 `AutoAimShooter.java` 內建 Limelight 3A 擴充 Hook：
 

@@ -42,6 +42,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
     public void runOpMode() {
         shooterSubsystem = new AutoAimShooter();
         
+        // Initial spawn pose in Top-Right (0,0) field frame: (6.0, 113.8, 0.0 deg) -> RR (-66.0, 41.8, 0.0 deg)
         com.acmerobotics.roadrunner.Pose2d startPose = AutoAimShooter.fieldToRrPose(
                 AutoAimShooter.INIT_ROBOT_X,
                 AutoAimShooter.INIT_ROBOT_Y,
@@ -110,7 +111,7 @@ public class BioBuzzTeleOp extends LinearOpMode {
             boolean currentGamepad2B = gamepad2.b;
             boolean spinUpShooter = (gamepad2.right_trigger > 0.2) || currentGamepad2B;
 
-            // Left Bumper: Reset Pinpoint Pose to Initial Match Pose
+            // Left Bumper: Reset Pinpoint Pose to Initial Match Pose (6.0, 113.8, 0.0 deg)
             boolean currentLeftBumper = gamepad2.left_bumper;
             if (currentLeftBumper && !lastGamepad2LeftBumper) {
                 if (shooterSubsystem.drive != null) {
