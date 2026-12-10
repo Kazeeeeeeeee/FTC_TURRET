@@ -244,22 +244,33 @@ public class AutoAimShooter {
         // ----------------------------------------------------
         com.acmerobotics.roadrunner.PoseVelocity2d robotVel = drive.updatePoseEstimate();
         
-        robotX = rrToFieldX(drive.localizer.getPose().position.x);
-        robotY = rrToFieldY(drive.localizer.getPose().position.y);
-        robotHeadingRad = drive.localizer.getPose().heading.toDouble();
+        double nextRobotX = rrToFieldX(drive.localizer.getPose().position.x);
+        double nextRobotY = rrToFieldY(drive.localizer.getPose().position.y);
+        double nextHeadingRad = drive.localizer.getPose().heading.toDouble();
+        if (Double.isFinite(nextRobotX) && Double.isFinite(nextRobotY) && Double.isFinite(nextHeadingRad)) {
+            robotX = nextRobotX;
+            robotY = nextRobotY;
+            robotHeadingRad = nextHeadingRad;
+        }
         
         // CRITICAL: robotVel is robot-centric. Rotate to field-centric
         double cosH = Math.cos(robotHeadingRad);
         double sinH = Math.sin(robotHeadingRad);
         
-        rawVx = robotVel.linearVel.x * cosH - robotVel.linearVel.y * sinH;
-        rawVy = robotVel.linearVel.x * sinH + robotVel.linearVel.y * cosH;
-        rawOmega = robotVel.angVel;
+        double nextRawVx = robotVel.linearVel.x * cosH - robotVel.linearVel.y * sinH;
+        double nextRawVy = robotVel.linearVel.x * sinH + robotVel.linearVel.y * cosH;
+        double nextRawOmega = robotVel.angVel;
 
-        // Exponential Moving Average (EMA) Filter
-        fieldVx = VELOCITY_FILTER_ALPHA * rawVx + (1.0 - VELOCITY_FILTER_ALPHA) * fieldVx;
-        fieldVy = VELOCITY_FILTER_ALPHA * rawVy + (1.0 - VELOCITY_FILTER_ALPHA) * fieldVy;
-        fieldOmega = VELOCITY_FILTER_ALPHA * rawOmega + (1.0 - VELOCITY_FILTER_ALPHA) * fieldOmega;
+        if (Double.isFinite(nextRawVx) && Double.isFinite(nextRawVy) && Double.isFinite(nextRawOmega)) {
+            rawVx = nextRawVx;
+            rawVy = nextRawVy;
+            rawOmega = nextRawOmega;
+
+            // Exponential Moving Average (EMA) Filter
+            fieldVx = VELOCITY_FILTER_ALPHA * rawVx + (1.0 - VELOCITY_FILTER_ALPHA) * fieldVx;
+            fieldVy = VELOCITY_FILTER_ALPHA * rawVy + (1.0 - VELOCITY_FILTER_ALPHA) * fieldVy;
+            fieldOmega = VELOCITY_FILTER_ALPHA * rawOmega + (1.0 - VELOCITY_FILTER_ALPHA) * fieldOmega;
+        }
 
         // ----------------------------------------------------
         // 2. Rigid-Body Kinematics (Shooter Pivot Global Pose & Velocity)
@@ -352,6 +363,9 @@ public class AutoAimShooter {
             // Clamp auto-aim rx output
             autoAimRx = Math.max(-MAX_AUTO_AIM_RX, Math.min(MAX_AUTO_AIM_RX, autoAimRx));
         }
+        if (!Double.isFinite(autoAimRx)) {
+            autoAimRx = 0.0;
+        }
 
         // ----------------------------------------------------
         // 5. Mecanum Drive Mixing Formula
@@ -391,6 +405,11 @@ public class AutoAimShooter {
             backLeftPower /= scale;
             backRightPower /= scale;
         }
+
+        if (!Double.isFinite(frontLeftPower)) frontLeftPower = 0.0;
+        if (!Double.isFinite(frontRightPower)) frontRightPower = 0.0;
+        if (!Double.isFinite(backLeftPower)) backLeftPower = 0.0;
+        if (!Double.isFinite(backRightPower)) backRightPower = 0.0;
 
         drive.frontLeft.setPower(frontLeftPower);
         drive.frontRight.setPower(frontRightPower);
@@ -549,10 +568,34 @@ public class AutoAimShooter {
         return activeBasket;
     }
 
+    /**
+     * Stops all drive motors and lets the shooter flywheel coast down safely.
+     */
+    public void stop() {
+        frontLeftPower = 0.0;
+        frontRightPower = 0.0;
+        backLeftPower = 0.0;
+        backRightPower = 0.0;
+        if (drive != null) {
+            drive.frontLeft.setPower(0.0);
+            drive.frontRight.setPower(0.0);
+            drive.backLeft.setPower(0.0);
+            drive.backRight.setPower(0.0);
+        }
+        if (shooterMotor != null) {
+            if (shooterMotor.getMode() != DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
+                shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+            }
+            shooterMotor.setPower(0.0);
+        }
+    }
+
     public void sendTelemetry(Telemetry telemetry) {
         // Send driver metrics to Driver Station / active multiple telemetry
         telemetry.addData("--- BioBuzz Shooter Status ---", readyToShoot ? "READY TO SHOOT! [OK]" : "ALIGNING / SPINNING UP...");
         telemetry.addData("Auto-Aim Heading Lock", autoAimLockActive ? "ENABLED [LOCK]" : "MANUAL DRIVING");
+        telemetry.addData("Wheel Powers (FL/FR/BL/BR)", "%.2f / %.2f / %.2f / %.2f",
+                frontLeftPower, frontRightPower, backLeftPower, backRightPower);
         telemetry.addData("Sample Type", currentSampleType.name());
         telemetry.addData("Robot Pose (in, deg)", "X: %.2f, Y: %.2f, H: %.2f°", robotX, robotY, Math.toDegrees(robotHeadingRad));
         telemetry.addData("Shooter Global Pose (in)", "X: %.2f, Y: %.2f", shooterX, shooterY);
@@ -564,6 +607,7 @@ public class AutoAimShooter {
 
         // Bundle everything for FTC Dashboard to prevent flickering
         FtcDashboard dashboard = FtcDashboard.getInstance();
+        if (dashboard == null) return;
         TelemetryPacket packet = new TelemetryPacket();
         
         // Put variables for graphing

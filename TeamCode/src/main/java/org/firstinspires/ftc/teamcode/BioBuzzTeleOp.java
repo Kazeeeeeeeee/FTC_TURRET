@@ -10,14 +10,14 @@ import java.util.List;
 /**
  * BioBuzz FTC TeleOp Mode.
  *
- * Driver Controls (gamepad2):
+ * Driver Controls (supports both gamepad2 and gamepad1 so Start+A or Start+B both work):
  * - left_stick_x / left_stick_y: Field/Robot relative translation (x, y)
  * - right_stick_x: Manual rotation (rx)
- * - gamepad2.x (toggle): Toggle Chassis Auto-Aim Heading Lock ON/OFF
- * - gamepad2.a (toggle): Toggle Sample Type (SMALL <-> LARGE)
- * - gamepad2.y (toggle): Toggle Shoot-on-the-Move (SOTM) Compensation ON/OFF
- * - gamepad2.right_trigger (> 0.2) or gamepad2.b: Spin up shooter motor
- * - gamepad2.left_bumper: Reset Pinpoint Pose to Match Start Pose
+ * - x (toggle): Toggle Chassis Auto-Aim Heading Lock ON/OFF
+ * - a (toggle): Toggle Sample Type (SMALL <-> LARGE)
+ * - y (toggle): Toggle Shoot-on-the-Move (SOTM) Compensation ON/OFF
+ * - right_trigger (> 0.2) or b: Spin up shooter motor
+ * - left_bumper: Reset Pinpoint Pose to Match Start Pose
  * - Rumble feedback triggers automatically when isReadyToShoot() is true!
  */
 @TeleOp(name = "BioBuzz TeleOp", group = "BioBuzz")
@@ -74,45 +74,46 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
         while (opModeIsActive()) {
             // ----------------------------------------------------
-            // 1. Driver Controls Input Read
+            // 1. Driver Controls Input Read (supports both gamepad2 and gamepad1)
             // ----------------------------------------------------
-            double rawX = gamepad2.left_stick_x;
-            double rawY = -gamepad2.left_stick_y; // Invert y so push forward is positive
-            double rawManualRx = gamepad2.right_stick_x;
+            double deadband = AutoAimShooter.JOYSTICK_DEADBAND;
+            double rawX = Math.abs(gamepad2.left_stick_x) > deadband ? gamepad2.left_stick_x : gamepad1.left_stick_x;
+            double rawY = Math.abs(gamepad2.left_stick_y) > deadband ? -gamepad2.left_stick_y : -gamepad1.left_stick_y;
+            double rawManualRx = Math.abs(gamepad2.right_stick_x) > deadband ? gamepad2.right_stick_x : gamepad1.right_stick_x;
             
             // Joystick Deadband
-            double x = Math.abs(rawX) > AutoAimShooter.JOYSTICK_DEADBAND ? rawX : 0.0;
-            double y = Math.abs(rawY) > AutoAimShooter.JOYSTICK_DEADBAND ? rawY : 0.0;
-            double manualRx = Math.abs(rawManualRx) > AutoAimShooter.JOYSTICK_DEADBAND ? rawManualRx : 0.0;
+            double x = Math.abs(rawX) > deadband ? rawX : 0.0;
+            double y = Math.abs(rawY) > deadband ? rawY : 0.0;
+            double manualRx = Math.abs(rawManualRx) > deadband ? rawManualRx : 0.0;
 
             // Button X (Rising Edge Toggle): Chassis Auto-Aim Heading Lock
-            boolean currentGamepad2X = gamepad2.x;
-            if (currentGamepad2X && !lastGamepad2X) {
+            boolean currentX = gamepad2.x || gamepad1.x;
+            if (currentX && !lastGamepad2X) {
                 autoAimLockEnabled = !autoAimLockEnabled;
             }
-            lastGamepad2X = currentGamepad2X;
+            lastGamepad2X = currentX;
 
             // Button A (Rising Edge Toggle): Sample Type Switch (SMALL <-> LARGE)
-            boolean currentGamepad2A = gamepad2.a;
-            if (currentGamepad2A && !lastGamepad2A) {
+            boolean currentA = gamepad2.a || gamepad1.a;
+            if (currentA && !lastGamepad2A) {
                 activeSampleType = (activeSampleType == AutoAimShooter.SampleType.SMALL) ?
                         AutoAimShooter.SampleType.LARGE : AutoAimShooter.SampleType.SMALL;
             }
-            lastGamepad2A = currentGamepad2A;
+            lastGamepad2A = currentA;
 
             // Button Y (Rising Edge Toggle): SOTM Compensation ON/OFF
-            boolean currentGamepad2Y = gamepad2.y;
-            if (currentGamepad2Y && !lastGamepad2Y) {
+            boolean currentY = gamepad2.y || gamepad1.y;
+            if (currentY && !lastGamepad2Y) {
                 enableSOTM = !enableSOTM;
             }
-            lastGamepad2Y = currentGamepad2Y;
+            lastGamepad2Y = currentY;
 
             // Shooter Spin-Up: Right Trigger or Button B
-            boolean currentGamepad2B = gamepad2.b;
-            boolean spinUpShooter = (gamepad2.right_trigger > 0.2) || currentGamepad2B;
+            boolean spinUpShooter = (gamepad2.right_trigger > 0.2) || gamepad2.b
+                    || (gamepad1.right_trigger > 0.2) || gamepad1.b;
 
             // Left Bumper: Reset Pinpoint Pose to Initial Match Pose (6.0, 113.8, 0.0 deg)
-            boolean currentLeftBumper = gamepad2.left_bumper;
+            boolean currentLeftBumper = gamepad2.left_bumper || gamepad1.left_bumper;
             if (currentLeftBumper && !lastGamepad2LeftBumper) {
                 if (shooterSubsystem.drive != null) {
                     shooterSubsystem.drive.localizer.setPose(AutoAimShooter.fieldToRrPose(
@@ -156,7 +157,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
             // ----------------------------------------------------
             boolean readyToShoot = shooterSubsystem.isReadyToShoot();
             if (readyToShoot && !lastReadyState) {
-                gamepad2.rumble(500); // Pulse rumble for 500ms when locked and ready
+                gamepad2.rumble(500);
+                gamepad1.rumble(500);
             }
             lastReadyState = readyToShoot;
 
@@ -164,6 +166,14 @@ public class BioBuzzTeleOp extends LinearOpMode {
             // 6. Driver Station Telemetry Output
             // ----------------------------------------------------
             telemetry.addData("=== DRIVER STATUS ===", autoAimLockEnabled ? "AUTO-AIM LOCK [ON]" : "MANUAL DRIVE [OFF]");
+            telemetry.addData("GP1 Sticks (x/y/rx)", "%.2f / %.2f / %.2f",
+                    gamepad1.left_stick_x, -gamepad1.left_stick_y, gamepad1.right_stick_x);
+            telemetry.addData("GP2 Sticks (x/y/rx)", "%.2f / %.2f / %.2f",
+                    gamepad2.left_stick_x, -gamepad2.left_stick_y, gamepad2.right_stick_x);
+            telemetry.addData("Drive Cmd (x/y/rx)", "%.2f / %.2f / %.2f", x, y, manualRx);
+            if (drive.localizer instanceof PinpointLocalizer) {
+                telemetry.addData("Pinpoint Status", ((PinpointLocalizer) drive.localizer).getDeviceStatus());
+            }
             telemetry.addData("Active Sample", activeSampleType.name());
             telemetry.addData("SOTM Enabled", enableSOTM);
             telemetry.addData("Spinup Active", spinUpShooter);
@@ -173,6 +183,8 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
             telemetry.update();
         }
+
+        shooterSubsystem.stop();
 
         if (limelight != null) {
             limelight.stop();

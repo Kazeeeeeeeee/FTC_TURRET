@@ -63,15 +63,29 @@ public final class PinpointLocalizer implements Localizer {
         return txWorldPinpoint.times(txPinpointRobot);
     }
 
+    public GoBildaPinpointDriver.DeviceStatus getDeviceStatus() {
+        return driver.getDeviceStatus();
+    }
+
     @Override
     public PoseVelocity2d update() {
         driver.update();
         if (Objects.requireNonNull(driver.getDeviceStatus()) == GoBildaPinpointDriver.DeviceStatus.READY) {
-            txPinpointRobot = new Pose2d(driver.getPosX(DistanceUnit.INCH), driver.getPosY(DistanceUnit.INCH), driver.getHeading(UnnormalizedAngleUnit.RADIANS));
-            Vector2d worldVelocity = new Vector2d(driver.getVelX(DistanceUnit.INCH), driver.getVelY(DistanceUnit.INCH));
-            Vector2d robotVelocity = Rotation2d.fromDouble(-txPinpointRobot.heading.log()).times(worldVelocity);
+            double posX = driver.getPosX(DistanceUnit.INCH);
+            double posY = driver.getPosY(DistanceUnit.INCH);
+            double heading = driver.getHeading(UnnormalizedAngleUnit.RADIANS);
+            double velX = driver.getVelX(DistanceUnit.INCH);
+            double velY = driver.getVelY(DistanceUnit.INCH);
+            double headingVel = driver.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
 
-            return new PoseVelocity2d(robotVelocity, driver.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS));
+            if (Double.isFinite(posX) && Double.isFinite(posY) && Double.isFinite(heading)) {
+                txPinpointRobot = new Pose2d(posX, posY, heading);
+            }
+            if (Double.isFinite(velX) && Double.isFinite(velY) && Double.isFinite(headingVel)) {
+                Vector2d worldVelocity = new Vector2d(velX, velY);
+                Vector2d robotVelocity = Rotation2d.fromDouble(-txPinpointRobot.heading.log()).times(worldVelocity);
+                return new PoseVelocity2d(robotVelocity, headingVel);
+            }
         }
         return new PoseVelocity2d(new Vector2d(0, 0), 0);
     }
