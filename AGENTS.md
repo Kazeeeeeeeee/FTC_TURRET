@@ -103,3 +103,12 @@ Parsed programmatically from `main bot v2.3mf` (`unit=meter`, converted to inche
    - Removed duplicate/unused imports, cached `List<LynxModule>` with `BulkCachingMode.MANUAL`, and documented the `(6.0, 113.8, 0.0°)` spawn/reset pose.
 5. **`README.md`**:
    - Updated all tables, setup steps, Limelight 3A CAD pose, Top-Right `(0, 0)` coordinates, Step 4 `+11 in` test pose `(17.0, 113.8, 0.0°)` sanity check (`52.32"` / `-34.72°` center; `51.16"` / `-35.63°` shooter), Step 5 test ranges, and Step 7 `init(hardwareMap, drive)` code example.
+6. **"Robot does not move" & `"No voltage sensor"` / `(unparseable) null` investigation**:
+   - Drive math path verified correct (stick → mixer → `setPower`).
+   - Fixed fatal Run #2 crash in `MecanumDrive`: wrapped `LynxFirmware.throwIfModulesAreOutdated` in non-fatal warning and guarded `voltageSensor` against empty hardware lists; explicitly set `RUN_WITHOUT_ENCODER` on all 4 drive motors.
+   - Eliminated Lynx / RS485 / I2C bus saturation & simultaneous 4-motor step-inrush voltage cliff:
+     - `AutoAimShooter`: added `DRIVE_SLEW_RATE_PER_SEC = 8.0` (125 ms smooth ramp), Lynx motor-power write deduplication (`0.005` threshold), idle `shooterMotor.getVelocity()` RS485 polling throttled to `5 Hz` (full rate when spinning), `25 Hz` FTC Dashboard packet throttling, and `Double.isFinite` `NaN` guards.
+     - `PinpointLocalizer`: capped I2C bulk reads at `200 Hz` (`5 ms`) with exception isolation and `Double.isFinite` guards.
+   - `BioBuzzTeleOp`: whole-gamepad selection (`gamepad2` priority, `gamepad1` fallback), live `INIT` + `START` telemetry for battery voltage (`cur / min`), Hub firmware, motor `Wiring` (connection info / port / direction), and `Pinpoint Status`.
+   - `LimelightTester`: added `@TeleOp` annotation, `stop()` cleanup, and uses `MecanumDrive.PARAMS` hub orientation.
+   - `README.md`: fixed `shooterMotor` port (Control Hub has only Motor Ports 0–3) and added no-motion / `"No voltage sensor"` troubleshooting rows.

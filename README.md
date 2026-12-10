@@ -30,13 +30,17 @@ flowchart TD
 
 本系統無需安裝炮臺旋轉馬達 (`turretMotor`) 與旋轉限位開關。請在 Driver Station 的 **Robot Configuration** 中完成以下命名與接線配置：
 
+> **注意**：Robot Configuration 中每顆馬達所屬的 Hub（Control Hub / Expansion Hub）與 Port 必須和實體接線**完全一致**。若設定寫在 Control Hub 但馬達實際插在 Expansion Hub，`hardwareMap.get()` 仍會成功、程式不會報錯，但 `setPower()` 會送到空的接口，機器人完全不動。`BioBuzz TeleOp` 在 INIT 階段會於 Driver Station 顯示每顆底盤馬達的 `Wiring` 資訊供核對。
+>
+> **手把指派**：TeleOp 以 `gamepad2` 為主（未操作時自動退回 `gamepad1`）。手把需在 Driver Station 上按 **`Start + B`**（PS 手把 `Options + ○`）指派為 `gamepad2`；按 `Start + A` 則為 `gamepad1`。INIT 畫面會顯示 `gamepad1` / `gamepad2` 是否已連線。
+
 | 裝置名稱 (Hardware Name) | 裝置類型 (Device Type) | Control Hub 接口 (Port) | 說明 (Description) |
 | :--- | :--- | :--- | :--- |
 | `frontLeft` | **DcMotorEx** | Motor Port 0 | 左前麥輪馬達 (設為 REVERSE) |
 | `frontRight` | **DcMotorEx** | Motor Port 1 | 右前麥輪馬達 (設為 FORWARD) |
 | `backLeft` | **DcMotorEx** | Motor Port 2 | 左後麥輪馬達 (設為 REVERSE) |
 | `backRight` | **DcMotorEx** | Motor Port 3 | 右後麥輪馬達 (設為 FORWARD) |
-| `shooterMotor` | **DcMotorEx** | Motor Port 4 (或 Expansion Hub Port 0) | 直驅 96mm Rhino 發射輪馬達 |
+| `shooterMotor` | **DcMotorEx** | Expansion Hub Motor Port 0（Control Hub 只有 Motor Port 0–3，已被底盤佔用） | 直驅 96mm Rhino 發射輪馬達 |
 | `pinpoint` | **I2C Device** -> `goBILDA Pinpoint Odometry` | I2C Bus Port 1 | Odometry 定位與速度計算電腦 |
 | `limelight` *(預留)* | **Limelight3A** | USB 乙太網路端口 | 未來視覺籃筐動態檢測模組 (Optional) |
 
@@ -159,6 +163,9 @@ if (shooter.isReadyToShoot()) {
 | 自動瞄準時底盤在目標附近來回微幅震盪 | `HEADING_kP` 或 `HEADING_kD` 過高 | 在 Dashboard 調小 `HEADING_kP`（如改為 `1.2`）或調大 `HEADING_kD` |
 | 機器人移動時發射落點總是偏向移動後方 | 延遲補償時間不足或 TOF 估算太短 | 增加 `LATENCY_COMPENSATION_SEC`（如調至 `0.10`）或增加 `TOF_DRAG_SCALAR` |
 | 發射馬達無法達到目標轉速 | 馬達 RunMode 設定或電源限制 | 確認 `USE_SHOOTER_VELOCITY_PID = true` 且馬達編碼線連接正常 |
+| 推動 `gamepad2.left_stick` 機器人完全不動 | 手把未指派為 `gamepad2`（只按了 `Start + A`） | 查看 Telemetry `gamepad2` 欄位；若顯示 `NOT CONNECTED`，在手把上按 `Start + B`（現已同時支援 `gamepad1` 與 `gamepad2`） |
+| Telemetry `Drive Cmd` / `Wheel Powers` 有數值但輪子不轉 | Robot Configuration 的 Hub / Port 與實體接線不符、馬達電源線鬆脫或 Expansion Hub 未連線 | 核對 INIT 畫面 `Wiring` 欄位與實際接線；確認 Expansion Hub RS485 線與電池開關 |
+| 推搖桿後右上角出現 `"No voltage sensor"` 或第二次啟動報 `(unparseable) null` | 4 顆驅動馬達瞬間滿載湧浪電流或跨 Hub (RS485 / I2C) 通訊干擾導致 Hub 掉線 | 系統已內建 `DRIVE_SLEW_RATE_PER_SEC = 8.0` 平滑斜率保護、通訊節流與防崩潰保護；若 `Battery (cur / min)` 仍掉至 `< 8V`，請檢查 Expansion Hub 2 的 XT30 電源線與 RS485 排線是否鬆動 |
 
 ---
 

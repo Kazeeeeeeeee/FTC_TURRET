@@ -106,10 +106,11 @@ public class AutoAimShooter {
     public static double MAX_SOTM_LINEAR_VELOCITY_IN_PER_SEC = 60.0;
     public static double MAX_SOTM_ANGULAR_VELOCITY_RAD_PER_SEC = 3.0;
 
-    // 8. Joystick Options
+    // 8. Joystick & Drive Power Ramp Options
     public static double JOYSTICK_DEADBAND = 0.05;
     public static boolean FIELD_CENTRIC_WHEN_LOCKED = true;
     public static double DRIVER_VIEW_HEADING_OFFSET_DEG = -90.0; // Driver faces Up (-Y = -90° in Top-Right origin frame)
+    public static double DRIVE_SLEW_RATE_PER_SEC = 8.0; // Smooth 0->1 ramp in 125ms to prevent 4-motor H-bridge brownout (<=0 disables)
     
     // 9. Shooter Velocity PIDF (kF = 32767 / MAX_SHOOTER_TPS for flywheel velocity control)
     public static double SHOOTER_kP = 2.0;
@@ -170,11 +171,23 @@ public class AutoAimShooter {
     private double lastShooterKd = Double.NaN;
     private double lastShooterKf = Double.NaN;
 
-    // Mecanum Power Outputs
+    // Mecanum Power Outputs (commanded & slewed)
     private double frontLeftPower = 0.0;
     private double frontRightPower = 0.0;
     private double backLeftPower = 0.0;
     private double backRightPower = 0.0;
+    private double slewedFL = 0.0;
+    private double slewedFR = 0.0;
+    private double slewedBL = 0.0;
+    private double slewedBR = 0.0;
+    private double lastSentFL = Double.NaN;
+    private double lastSentFR = Double.NaN;
+    private double lastSentBL = Double.NaN;
+    private double lastSentBR = Double.NaN;
+    private long lastUpdateNano = 0L;
+    private long lastIdleShooterReadNano = 0L;
+    private long lastDashboardSendNano = 0L;
+    private boolean shooterCoastingIdle = false;
 
     // Shooter Controls & Readiness
     private double targetLaunchVelocityInPerSec = 0.0;
@@ -222,6 +235,9 @@ public class AutoAimShooter {
         shooterMotor.setDirection(DcMotorSimple.Direction.FORWARD);
         shooterMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
         shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+        shooterMotor.setPower(0.0);
+        shooterCoastingIdle = true;
+        lastUpdateNano = System.nanoTime();
     }
 
     /**
@@ -236,6 +252,11 @@ public class AutoAimShooter {
      * @param enableSOTM     Whether Shoot-on-the-Move compensation is enabled
      */
     public void update(double x, double y, double manualRx, boolean autoAimLock, SampleType sampleType, boolean spinUpShooter, boolean enableSOTM) {
+        long nowNano = System.nanoTime();
+        double dt = (lastUpdateNano == 0L) ? 0.02 : (nowNano - lastUpdateNano) * 1e-9;
+        if (dt <= 0.0 || dt > 0.1) dt = 0.02;
+        lastUpdateNano = nowNano;
+
         this.autoAimLockActive = autoAimLock;
         this.currentSampleType = sampleType;
 
@@ -411,10 +432,25 @@ public class AutoAimShooter {
         if (!Double.isFinite(backLeftPower)) backLeftPower = 0.0;
         if (!Double.isFinite(backRightPower)) backRightPower = 0.0;
 
-        drive.frontLeft.setPower(frontLeftPower);
-        drive.frontRight.setPower(frontRightPower);
-        drive.backLeft.setPower(backLeftPower);
-        drive.backRight.setPower(backRightPower);
+        // Smooth slew-rate limiter prevents simultaneous 4-motor step-inrush voltage cliff
+        if (DRIVE_SLEW_RATE_PER_SEC > 0.0) {
+            double maxStep = DRIVE_SLEW_RATE_PER_SEC * dt;
+            slewedFL = slewTowards(slewedFL, frontLeftPower, maxStep);
+            slewedFR = slewTowards(slewedFR, frontRightPower, maxStep);
+            slewedBL = slewTowards(slewedBL, backLeftPower, maxStep);
+            slewedBR = slewTowards(slewedBR, backRightPower, maxStep);
+        } else {
+            slewedFL = frontLeftPower;
+            slewedFR = frontRightPower;
+            slewedBL = backLeftPower;
+            slewedBR = backRightPower;
+        }
+
+        // Deduplicate Lynx bus motor writes against micro-float jitter
+        lastSentFL = writeMotorPowerIfChanged(drive.frontLeft, slewedFL, lastSentFL);
+        lastSentFR = writeMotorPowerIfChanged(drive.frontRight, slewedFR, lastSentFR);
+        lastSentBL = writeMotorPowerIfChanged(drive.backLeft, slewedBL, lastSentBL);
+        lastSentBR = writeMotorPowerIfChanged(drive.backRight, slewedBR, lastSentBR);
 
         // ----------------------------------------------------
         // 6. Shooter Ballistics & Motor Control
@@ -429,35 +465,47 @@ public class AutoAimShooter {
             targetMotorTps = getLutTps(sampleType, effectiveDistance);
         }
 
-        currentMotorTps = shooterMotor.getVelocity();
+        // Poll Expansion Hub shooter encoder at full rate when spinning, or 5 Hz when idle to avoid RS485 bus flooding
+        if (spinUpShooter || Math.abs(currentMotorTps) >= 5.0 || (nowNano - lastIdleShooterReadNano) >= 200_000_000L) {
+            try {
+                currentMotorTps = shooterMotor.getVelocity();
+            } catch (Exception ignored) {
+            }
+            lastIdleShooterReadNano = nowNano;
+        }
 
-        if (spinUpShooter && targetMotorTps > 0.0) {
-            if (USE_SHOOTER_VELOCITY_PID) {
-                if (shooterMotor.getMode() != DcMotor.RunMode.RUN_USING_ENCODER) {
-                    shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        try {
+            if (spinUpShooter && targetMotorTps > 0.0) {
+                shooterCoastingIdle = false;
+                if (USE_SHOOTER_VELOCITY_PID) {
+                    if (shooterMotor.getMode() != DcMotor.RunMode.RUN_USING_ENCODER) {
+                        shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+                    }
+                    if (SHOOTER_kP != lastShooterKp || SHOOTER_kI != lastShooterKi ||
+                            SHOOTER_kD != lastShooterKd || SHOOTER_kF != lastShooterKf) {
+                        shooterMotor.setVelocityPIDFCoefficients(SHOOTER_kP, SHOOTER_kI, SHOOTER_kD, SHOOTER_kF);
+                        lastShooterKp = SHOOTER_kP;
+                        lastShooterKi = SHOOTER_kI;
+                        lastShooterKd = SHOOTER_kD;
+                        lastShooterKf = SHOOTER_kF;
+                    }
+                    shooterMotor.setVelocity(targetMotorTps);
+                } else {
+                    if (shooterMotor.getMode() != DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
+                        shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
+                    }
+                    double scaledPower = targetMotorTps / MAX_SHOOTER_TPS;
+                    shooterMotor.setPower(Math.max(-1.0, Math.min(1.0, scaledPower)));
                 }
-                if (SHOOTER_kP != lastShooterKp || SHOOTER_kI != lastShooterKi ||
-                        SHOOTER_kD != lastShooterKd || SHOOTER_kF != lastShooterKf) {
-                    shooterMotor.setVelocityPIDFCoefficients(SHOOTER_kP, SHOOTER_kI, SHOOTER_kD, SHOOTER_kF);
-                    lastShooterKp = SHOOTER_kP;
-                    lastShooterKi = SHOOTER_kI;
-                    lastShooterKd = SHOOTER_kD;
-                    lastShooterKf = SHOOTER_kF;
-                }
-                shooterMotor.setVelocity(targetMotorTps);
-            } else {
+            } else if (!shooterCoastingIdle) {
+                // Switch to RUN_WITHOUT_ENCODER once so ZeroPowerBehavior.FLOAT lets the flywheel coast freely
                 if (shooterMotor.getMode() != DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
                     shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
                 }
-                double scaledPower = targetMotorTps / MAX_SHOOTER_TPS;
-                shooterMotor.setPower(Math.max(-1.0, Math.min(1.0, scaledPower)));
+                shooterMotor.setPower(0.0);
+                shooterCoastingIdle = true;
             }
-        } else {
-            // Switch to RUN_WITHOUT_ENCODER so ZeroPowerBehavior.FLOAT lets the flywheel coast freely
-            if (shooterMotor.getMode() != DcMotor.RunMode.RUN_WITHOUT_ENCODER) {
-                shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
-            }
-            shooterMotor.setPower(0.0);
+        } catch (Exception ignored) {
         }
 
         // ----------------------------------------------------
@@ -568,6 +616,30 @@ public class AutoAimShooter {
         return activeBasket;
     }
 
+    private static double slewTowards(double current, double target, double maxStep) {
+        double diff = target - current;
+        if (Math.abs(diff) <= maxStep) {
+            return target;
+        }
+        return current + Math.copySign(maxStep, diff);
+    }
+
+    private static double writeMotorPowerIfChanged(DcMotorEx motor, double targetPower, double lastSent) {
+        double clipped = Math.max(-1.0, Math.min(1.0, targetPower));
+        if (Math.abs(clipped) < 1e-4) {
+            clipped = 0.0;
+        }
+        boolean mustWrite = Double.isNaN(lastSent)
+                || (clipped == 0.0 && lastSent != 0.0)
+                || (Math.abs(clipped) == 1.0 && lastSent != clipped)
+                || (Math.abs(clipped - lastSent) >= 0.005);
+        if (mustWrite) {
+            motor.setPower(clipped);
+            return clipped;
+        }
+        return lastSent;
+    }
+
     /**
      * Stops all drive motors and lets the shooter flywheel coast down safely.
      */
@@ -576,6 +648,14 @@ public class AutoAimShooter {
         frontRightPower = 0.0;
         backLeftPower = 0.0;
         backRightPower = 0.0;
+        slewedFL = 0.0;
+        slewedFR = 0.0;
+        slewedBL = 0.0;
+        slewedBR = 0.0;
+        lastSentFL = 0.0;
+        lastSentFR = 0.0;
+        lastSentBL = 0.0;
+        lastSentBR = 0.0;
         if (drive != null) {
             drive.frontLeft.setPower(0.0);
             drive.frontRight.setPower(0.0);
@@ -587,6 +667,7 @@ public class AutoAimShooter {
                 shooterMotor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
             }
             shooterMotor.setPower(0.0);
+            shooterCoastingIdle = true;
         }
     }
 
@@ -595,7 +676,7 @@ public class AutoAimShooter {
         telemetry.addData("--- BioBuzz Shooter Status ---", readyToShoot ? "READY TO SHOOT! [OK]" : "ALIGNING / SPINNING UP...");
         telemetry.addData("Auto-Aim Heading Lock", autoAimLockActive ? "ENABLED [LOCK]" : "MANUAL DRIVING");
         telemetry.addData("Wheel Powers (FL/FR/BL/BR)", "%.2f / %.2f / %.2f / %.2f",
-                frontLeftPower, frontRightPower, backLeftPower, backRightPower);
+                slewedFL, slewedFR, slewedBL, slewedBR);
         telemetry.addData("Sample Type", currentSampleType.name());
         telemetry.addData("Robot Pose (in, deg)", "X: %.2f, Y: %.2f, H: %.2f°", robotX, robotY, Math.toDegrees(robotHeadingRad));
         telemetry.addData("Shooter Global Pose (in)", "X: %.2f, Y: %.2f", shooterX, shooterY);
@@ -605,7 +686,13 @@ public class AutoAimShooter {
         telemetry.addData("Auto-Aim Rx Command", "%.3f", autoAimRx);
         telemetry.addData("Shooter Velocity (TPS)", "Target: %.1f, Current: %.1f", targetMotorTps, currentMotorTps);
 
-        // Bundle everything for FTC Dashboard to prevent flickering
+        // Throttle FTC Dashboard packets to 25 Hz (40 ms) to avoid flooding CPU / Wi-Fi / GC
+        long nowNano = System.nanoTime();
+        if (lastDashboardSendNano != 0L && (nowNano - lastDashboardSendNano) < 40_000_000L) {
+            return;
+        }
+        lastDashboardSendNano = nowNano;
+
         FtcDashboard dashboard = FtcDashboard.getInstance();
         if (dashboard == null) return;
         TelemetryPacket packet = new TelemetryPacket();

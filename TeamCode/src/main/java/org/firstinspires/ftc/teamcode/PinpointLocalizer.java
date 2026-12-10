@@ -25,8 +25,12 @@ public final class PinpointLocalizer implements Localizer {
     public final GoBildaPinpointDriver driver;
     public final GoBildaPinpointDriver.EncoderDirection initialParDirection, initialPerpDirection;
 
+    private static final long MIN_UPDATE_INTERVAL_NS = 5_000_000L; // Cap I2C bulk reads at 200 Hz (5 ms)
+
     private Pose2d txWorldPinpoint;
     private Pose2d txPinpointRobot = new Pose2d(0, 0, 0);
+    private PoseVelocity2d lastVelocity = new PoseVelocity2d(new Vector2d(0, 0), 0);
+    private long lastUpdateNano = 0L;
 
     public PinpointLocalizer(HardwareMap hardwareMap, double inPerTick, Pose2d initialPose) {
         // TODO: make sure your config has a Pinpoint device with this name
@@ -64,29 +68,45 @@ public final class PinpointLocalizer implements Localizer {
     }
 
     public GoBildaPinpointDriver.DeviceStatus getDeviceStatus() {
-        return driver.getDeviceStatus();
+        try {
+            return driver.getDeviceStatus();
+        } catch (Exception e) {
+            return GoBildaPinpointDriver.DeviceStatus.NOT_READY;
+        }
     }
 
     @Override
     public PoseVelocity2d update() {
-        driver.update();
-        if (Objects.requireNonNull(driver.getDeviceStatus()) == GoBildaPinpointDriver.DeviceStatus.READY) {
-            double posX = driver.getPosX(DistanceUnit.INCH);
-            double posY = driver.getPosY(DistanceUnit.INCH);
-            double heading = driver.getHeading(UnnormalizedAngleUnit.RADIANS);
-            double velX = driver.getVelX(DistanceUnit.INCH);
-            double velY = driver.getVelY(DistanceUnit.INCH);
-            double headingVel = driver.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
-
-            if (Double.isFinite(posX) && Double.isFinite(posY) && Double.isFinite(heading)) {
-                txPinpointRobot = new Pose2d(posX, posY, heading);
-            }
-            if (Double.isFinite(velX) && Double.isFinite(velY) && Double.isFinite(headingVel)) {
-                Vector2d worldVelocity = new Vector2d(velX, velY);
-                Vector2d robotVelocity = Rotation2d.fromDouble(-txPinpointRobot.heading.log()).times(worldVelocity);
-                return new PoseVelocity2d(robotVelocity, headingVel);
-            }
+        long now = System.nanoTime();
+        if (lastUpdateNano != 0L && (now - lastUpdateNano) < MIN_UPDATE_INTERVAL_NS) {
+            return lastVelocity;
         }
-        return new PoseVelocity2d(new Vector2d(0, 0), 0);
+        lastUpdateNano = now;
+
+        try {
+            driver.update();
+            if (Objects.requireNonNull(driver.getDeviceStatus()) == GoBildaPinpointDriver.DeviceStatus.READY) {
+                double posX = driver.getPosX(DistanceUnit.INCH);
+                double posY = driver.getPosY(DistanceUnit.INCH);
+                double heading = driver.getHeading(UnnormalizedAngleUnit.RADIANS);
+                double velX = driver.getVelX(DistanceUnit.INCH);
+                double velY = driver.getVelY(DistanceUnit.INCH);
+                double headingVel = driver.getHeadingVelocity(UnnormalizedAngleUnit.RADIANS);
+
+                if (Double.isFinite(posX) && Double.isFinite(posY) && Double.isFinite(heading)) {
+                    txPinpointRobot = new Pose2d(posX, posY, heading);
+                }
+                if (Double.isFinite(velX) && Double.isFinite(velY) && Double.isFinite(headingVel)) {
+                    Vector2d worldVelocity = new Vector2d(velX, velY);
+                    Vector2d robotVelocity = Rotation2d.fromDouble(-txPinpointRobot.heading.log()).times(worldVelocity);
+                    lastVelocity = new PoseVelocity2d(robotVelocity, headingVel);
+                    return lastVelocity;
+                }
+            }
+        } catch (Exception ignored) {
+            // Keep driving functional even if an I2C read glitches
+        }
+        lastVelocity = new PoseVelocity2d(new Vector2d(0, 0), 0);
+        return lastVelocity;
     }
 }

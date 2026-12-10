@@ -38,6 +38,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
+import com.qualcomm.robotcore.util.RobotLog;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
@@ -217,7 +218,13 @@ public final class MecanumDrive {
     }
 
     public MecanumDrive(HardwareMap hardwareMap, Pose2d pose) {
-        LynxFirmware.throwIfModulesAreOutdated(hardwareMap);
+        try {
+            LynxFirmware.throwIfModulesAreOutdated(hardwareMap);
+        } catch (RuntimeException e) {
+            // Do not fatally crash OpMode on transient null firmware reads; surface as DS warning instead
+            RobotLog.ee("MecanumDrive", e, "Lynx firmware check failed");
+            RobotLog.addGlobalWarningMessage("Hub firmware check warning: " + e.getMessage());
+        }
 
         for (LynxModule module : hardwareMap.getAll(LynxModule.class)) {
             module.setBulkCachingMode(LynxModule.BulkCachingMode.AUTO);
@@ -250,7 +257,9 @@ public final class MecanumDrive {
         lazyImu = new LazyHardwareMapImu(hardwareMap, "imu", new RevHubOrientationOnRobot(
                 PARAMS.logoFacingDirection, PARAMS.usbFacingDirection));
 
-        voltageSensor = hardwareMap.voltageSensor.iterator().next();
+        voltageSensor = hardwareMap.voltageSensor.iterator().hasNext()
+                ? hardwareMap.voltageSensor.iterator().next()
+                : null;
 
         localizer = new PinpointLocalizer(hardwareMap, AutoAimShooter.ODOMETRY_INCHES_PER_TICK, pose);
 
@@ -325,7 +334,8 @@ public final class MecanumDrive {
             driveCommandWriter.write(new DriveCommandMessage(command));
 
             MecanumKinematics.WheelVelocities<Time> wheelVels = kinematics.inverse(command);
-            double voltage = voltageSensor.getVoltage();
+            double rawVoltage = (voltageSensor != null) ? voltageSensor.getVoltage() : 12.0;
+            double voltage = (rawVoltage >= 1.0) ? rawVoltage : 12.0;
 
             final MotorFeedforward feedforward = new MotorFeedforward(PARAMS.kS,
                     PARAMS.kV / PARAMS.inPerTick, PARAMS.kA / PARAMS.inPerTick);
@@ -417,7 +427,8 @@ public final class MecanumDrive {
             driveCommandWriter.write(new DriveCommandMessage(command));
 
             MecanumKinematics.WheelVelocities<Time> wheelVels = kinematics.inverse(command);
-            double voltage = voltageSensor.getVoltage();
+            double rawVoltage = (voltageSensor != null) ? voltageSensor.getVoltage() : 12.0;
+            double voltage = (rawVoltage >= 1.0) ? rawVoltage : 12.0;
             final MotorFeedforward feedforward = new MotorFeedforward(PARAMS.kS,
                     PARAMS.kV / PARAMS.inPerTick, PARAMS.kA / PARAMS.inPerTick);
             double frontLeftPower = feedforward.compute(wheelVels.leftFront) / voltage;

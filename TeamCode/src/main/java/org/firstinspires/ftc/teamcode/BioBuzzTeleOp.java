@@ -4,6 +4,9 @@ import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.hardware.lynx.LynxModule;
 import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.Gamepad;
+import com.qualcomm.robotcore.hardware.VoltageSensor;
 
 import java.util.List;
 
@@ -64,11 +67,43 @@ public class BioBuzzTeleOp extends LinearOpMode {
             limelight.pipelineSwitch(0);
             limelight.start();
         } catch (Exception e) {
-            telemetry.addData("Limelight Status", "Not hardware-mapped (Optional Hook Ready)");
+            limelight = null;
         }
 
-        telemetry.addData("Status", "BioBuzz TeleOp Initialized! Ready to start.");
-        telemetry.update();
+        double currentVoltage = readBatteryVoltage();
+        double minVoltage = (currentVoltage >= 1.0) ? currentVoltage : Double.POSITIVE_INFINITY;
+        long lastVoltageReadNano = System.nanoTime();
+
+        // While waiting for START, show gamepad assignment (Start+A = gamepad1, Start+B = gamepad2),
+        // battery voltage, Pinpoint status, and which hub/port each motor is configured on.
+        while (opModeInInit()) {
+            long now = System.nanoTime();
+            if ((now - lastVoltageReadNano) >= 250_000_000L) {
+                currentVoltage = readBatteryVoltage();
+                if (currentVoltage >= 1.0 && currentVoltage < minVoltage) {
+                    minVoltage = currentVoltage;
+                }
+                lastVoltageReadNano = now;
+            }
+            if (drive.localizer instanceof PinpointLocalizer) {
+                drive.localizer.update();
+                telemetry.addData("Pinpoint Status", ((PinpointLocalizer) drive.localizer).getDeviceStatus());
+            }
+            telemetry.addData("Battery Voltage", currentVoltage >= 1.0 ? String.format("%.2f V", currentVoltage) : "NO VOLTAGE SENSOR (<1V)");
+            for (LynxModule module : allHubs) {
+                telemetry.addData("Hub Addr " + module.getModuleAddress(),
+                        "FW: %s", module.getNullableFirmwareVersionString());
+            }
+            if (limelight == null) {
+                telemetry.addData("Limelight Status", "Not hardware-mapped (Optional Hook Ready)");
+            }
+            reportDriveMotorWiring(drive, shooterSubsystem.shooterMotor);
+            telemetry.addData("gamepad1", gamepadStatus(gamepad1, "Start+A"));
+            telemetry.addData("gamepad2", gamepadStatus(gamepad2, "Start+B"));
+            telemetry.addData("Status", "BioBuzz TeleOp Initialized! Ready to start.");
+            telemetry.update();
+            sleep(50);
+        }
 
         waitForStart();
 
@@ -77,9 +112,13 @@ public class BioBuzzTeleOp extends LinearOpMode {
             // 1. Driver Controls Input Read (supports both gamepad2 and gamepad1)
             // ----------------------------------------------------
             double deadband = AutoAimShooter.JOYSTICK_DEADBAND;
-            double rawX = Math.abs(gamepad2.left_stick_x) > deadband ? gamepad2.left_stick_x : gamepad1.left_stick_x;
-            double rawY = Math.abs(gamepad2.left_stick_y) > deadband ? -gamepad2.left_stick_y : -gamepad1.left_stick_y;
-            double rawManualRx = Math.abs(gamepad2.right_stick_x) > deadband ? gamepad2.right_stick_x : gamepad1.right_stick_x;
+            // Pick ONE whole gamepad per loop (gamepad2 has priority) instead of mixing axes from
+            // both controllers, so stick drift on the idle controller can never leak into the command.
+            Gamepad driveGamepad = sticksActive(gamepad2, deadband) || !sticksActive(gamepad1, deadband)
+                    ? gamepad2 : gamepad1;
+            double rawX = driveGamepad.left_stick_x;
+            double rawY = -driveGamepad.left_stick_y; // Invert so pushing the stick forward is positive
+            double rawManualRx = driveGamepad.right_stick_x;
             
             // Joystick Deadband
             double x = Math.abs(rawX) > deadband ? rawX : 0.0;
@@ -165,7 +204,20 @@ public class BioBuzzTeleOp extends LinearOpMode {
             // ----------------------------------------------------
             // 6. Driver Station Telemetry Output
             // ----------------------------------------------------
+            long nowNano = System.nanoTime();
+            if ((nowNano - lastVoltageReadNano) >= 250_000_000L) {
+                currentVoltage = readBatteryVoltage();
+                if (currentVoltage >= 1.0 && currentVoltage < minVoltage) {
+                    minVoltage = currentVoltage;
+                }
+                lastVoltageReadNano = nowNano;
+            }
             telemetry.addData("=== DRIVER STATUS ===", autoAimLockEnabled ? "AUTO-AIM LOCK [ON]" : "MANUAL DRIVE [OFF]");
+            telemetry.addData("Battery (cur / min)", "%.2f V / %.2f V",
+                    currentVoltage, minVoltage == Double.POSITIVE_INFINITY ? 0.0 : minVoltage);
+            telemetry.addData("gamepad1", gamepadStatus(gamepad1, "Start+A"));
+            telemetry.addData("gamepad2", gamepadStatus(gamepad2, "Start+B"));
+            telemetry.addData("Drive Source", driveGamepad == gamepad2 ? "gamepad2" : "gamepad1");
             telemetry.addData("GP1 Sticks (x/y/rx)", "%.2f / %.2f / %.2f",
                     gamepad1.left_stick_x, -gamepad1.left_stick_y, gamepad1.right_stick_x);
             telemetry.addData("GP2 Sticks (x/y/rx)", "%.2f / %.2f / %.2f",
@@ -188,6 +240,47 @@ public class BioBuzzTeleOp extends LinearOpMode {
 
         if (limelight != null) {
             limelight.stop();
+        }
+    }
+
+    /** True if any drive stick axis on this gamepad is outside the deadband. */
+    private static boolean sticksActive(Gamepad gp, double deadband) {
+        return Math.abs(gp.left_stick_x) > deadband
+                || Math.abs(gp.left_stick_y) > deadband
+                || Math.abs(gp.right_stick_x) > deadband;
+    }
+
+    /** Human-readable gamepad assignment status for Driver Station telemetry. */
+    private static String gamepadStatus(Gamepad gp, String assignCombo) {
+        return gp.getGamepadId() == Gamepad.ID_UNASSOCIATED
+                ? "NOT CONNECTED -> press " + assignCombo + " on the controller"
+                : "connected";
+    }
+
+    /** Reads the lowest valid (>= 1.0 V) battery voltage across configured hubs without throwing. */
+    private double readBatteryVoltage() {
+        double minV = Double.POSITIVE_INFINITY;
+        try {
+            for (VoltageSensor sensor : hardwareMap.voltageSensor) {
+                double v = sensor.getVoltage();
+                if (v >= 1.0 && v < minV) {
+                    minV = v;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return minV == Double.POSITIVE_INFINITY ? 0.0 : minV;
+    }
+
+    /** Prints the configured hub/port of every motor so wiring mismatches are immediately visible. */
+    private void reportDriveMotorWiring(MecanumDrive drive, DcMotorEx shooterMotor) {
+        DcMotorEx[] motors = {drive.frontLeft, drive.frontRight, drive.backLeft, drive.backRight, shooterMotor};
+        String[] names = {"frontLeft", "frontRight", "backLeft", "backRight", "shooterMotor"};
+        for (int i = 0; i < motors.length; i++) {
+            if (motors[i] != null) {
+                telemetry.addData("Wiring " + names[i], "%s | port %d | %s",
+                        motors[i].getConnectionInfo(), motors[i].getPortNumber(), motors[i].getDirection());
+            }
         }
     }
 }
