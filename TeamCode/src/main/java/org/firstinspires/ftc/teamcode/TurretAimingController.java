@@ -69,6 +69,9 @@ public final class TurretAimingController {
 
     public static Params PARAMS = new Params();
 
+    // Tracks last applied custom position P coefficient so we do not flood the Lynx bus every loop
+    private static double lastAppliedPositionP = -1.0;
+
     /** Predefined constant for Red Basket 1: (60, 84) facing 180°. */
     public static final Vector2d RED_BASKET_1 = new Vector2d(60.0, 84.0);
 
@@ -182,9 +185,8 @@ public final class TurretAimingController {
         turretMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
         turretMotor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
 
-        if (PARAMS.customPositionP > 0.0) {
-            turretMotor.setPositionPIDFCoefficients(PARAMS.customPositionP);
-        }
+        lastAppliedPositionP = -1.0;
+        applyCustomPositionPidIfChanged(turretMotor);
 
         // FTC SDK 10.2+ / 12.0 requires setTargetPosition() BEFORE setMode(RUN_TO_POSITION)
         turretMotor.setTargetPosition(0);
@@ -331,9 +333,7 @@ public final class TurretAimingController {
                 ? (int) Math.round(commandedFromHomeCwDeg / effectiveAnglePerTick)
                 : currentTicks;
 
-        if (PARAMS.customPositionP > 0.0) {
-            turretMotor.setPositionPIDFCoefficients(PARAMS.customPositionP);
-        }
+        applyCustomPositionPidIfChanged(turretMotor);
         commandTurretTicks(turretMotor, targetTicks);
 
         // 6. Evaluate alignment error against the un-clamped desired angle (if within limits)
@@ -363,9 +363,19 @@ public final class TurretAimingController {
     }
 
     /**
-     * Commands the turret motor back to its 0-tick home position (useful when auto-aiming is turned off).
+     * Immediately stops active turret motor movement at its current tick position (power = 0.0, passive BRAKE).
+     */
+    public static void stopTurret(DcMotorEx turretMotor) {
+        int currentTicks = turretMotor.getCurrentPosition();
+        turretMotor.setTargetPosition(currentTicks);
+        turretMotor.setPower(0.0);
+    }
+
+    /**
+     * Commands the turret motor back to its 0-tick home position (useful when re-homing the turret).
      */
     public static void holdTurretHome(DcMotorEx turretMotor) {
+        applyCustomPositionPidIfChanged(turretMotor);
         commandTurretTicks(turretMotor, 0);
     }
 
@@ -380,6 +390,13 @@ public final class TurretAimingController {
             return TurretAnglePerTickTest.anglePerTick;
         }
         return PARAMS.anglePerTick;
+    }
+
+    private static void applyCustomPositionPidIfChanged(DcMotorEx turretMotor) {
+        if (PARAMS.customPositionP > 0.0 && Math.abs(PARAMS.customPositionP - lastAppliedPositionP) > 1e-6) {
+            turretMotor.setPositionPIDFCoefficients(PARAMS.customPositionP);
+            lastAppliedPositionP = PARAMS.customPositionP;
+        }
     }
 
     private static void commandTurretTicks(DcMotorEx turretMotor, int targetTicks) {
@@ -428,8 +445,15 @@ public final class TurretAimingController {
             return new SafeAngleSelection(bestCandidate, true);
         }
 
-        // Desired angle lies in a physical dead-zone outside [minCwDeg, maxCwDeg]; clamp safely
-        double clamped = Range.clip(desiredWrappedCwDeg, minCwDeg, maxCwDeg);
+        // Desired angle lies in a physical dead-zone outside [minCwDeg, maxCwDeg].
+        // Clamp to whichever soft-limit boundary has the smaller wrapped angular distance to the target
+        // (with 5° hysteresis favoring the turret's current side to prevent chatter across the dead-zone).
+        double distToMin = Math.abs(wrapAngleDegrees(minCwDeg - desiredWrappedCwDeg));
+        double distToMax = Math.abs(wrapAngleDegrees(maxCwDeg - desiredWrappedCwDeg));
+        boolean currentlyCloserToMax =
+                Math.abs(maxCwDeg - currentFromHomeCwDeg) < Math.abs(minCwDeg - currentFromHomeCwDeg);
+        double biasedDistToMax = currentlyCloserToMax ? (distToMax - 5.0) : distToMax;
+        double clamped = (biasedDistToMax <= distToMin) ? maxCwDeg : minCwDeg;
         return new SafeAngleSelection(clamped, false);
     }
 

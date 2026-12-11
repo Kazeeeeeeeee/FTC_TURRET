@@ -4,7 +4,9 @@
 This FIRST Tech Challenge (FTC) project allows the driver to control robot movement via a gamepad while supporting **automated chassis rotation for aiming** and **dynamic shooter power adjustment**. Because the robot uses a fixed-angle shooter that cannot turret/rotate independently, horizontal aiming is achieved by rotating the entire robot chassis using its 4-wheel Mecanum drivetrain so that the shooter faces the active basket, paired with variable shooter motor power to land samples into the basket.
 
 ### Modular Architecture (3 Parts / Function Modules)
-1. **Module 1 — Robot Rotation & Auto-Aiming**: Controls the 4 drivetrain motors to rotate and align the robot's heading toward the target basket coordinate based on real-time localization (RoadRunner + goBILDA Pinpoint Odometry Computer).
+1. **Module 1 — Robot Rotation & Auto-Aiming (Robot v1 — Fixed Shooter)**: Controls the 4 drivetrain motors to rotate and align the robot's heading toward the target basket coordinate based on real-time localization (RoadRunner + goBILDA Pinpoint Odometry Computer).
+   - **Module 1.1 — Turret Position Auto-Aiming (Robot v2 — Rotating Turret)**: Leaves all 4 drivetrain wheels under full driver control and instead adjusts the closed-loop encoder position (`RUN_TO_POSITION`) of the rotating turret motor (`TurretAimingController`) using `anglePerTick` calibrated via a 360° clockwise turn test (`TurretAnglePerTickTest`).
+   - **Module 1.2 — Turret Limelight 3A Assistance (Planned)**: Uses Limelight 3A AprilTag readings to select the active raised basket and double-check turret aiming accuracy.
 2. **Module 2 — Shooter Power Adjustment**: Calculates and regulates shooter velocity/power based on the robot's distance to the target basket and the basket's entry height so samples enter cleanly.
 3. **Module 3 — Active Basket Auto-Detection (Limelight 3A)**: There are 4 baskets in total (2 for Red alliance, 2 for Blue alliance), facing `180°` and `0°`. Only one basket per alliance is raised for shooting at a time; once a raised basket reaches its sample capacity, its elevation angle drops under gravity so samples slide out, and the other basket rises. Using the front-mounted **Limelight 3A** camera to detect AprilTags, the robot automatically determines which raised basket to target and switches targets dynamically.
 
@@ -72,6 +74,40 @@ All aiming gains (`kP`, `kD`, `kS`, `maxTurnPower`, `headingToleranceDeg`, `shoo
 | **Startup Default (Normal Drive)** | Robot-centric Universal-Wheel (Mecanum) control: `left_stick_y` forward/backward, `right_stick_x` strafe left/right, `left_stick_x` rotate (`rx`). Pinpoint pose continues updating in the background. |
 | **`gamepad1.a` (Toggle)** | Rising-edge toggle: press **A** once to enter **Auto-Aiming Mode**; press **A** again to return to **Normal Drive Mode**. |
 | **Auto-Aiming Mode** | Automatically rotates chassis toward Red Basket 1 `(60, 84)` while `left_stick_y` (forward → `+X`) and `left_stick_x` (rightward → `-Y`) translate field-centrically. |
+
+---
+
+## Module 1.1: `TurretAimingController` Usage Guide (Robot v2 — Rotating Turret)
+
+### Step 1: Calibrate `anglePerTick` (`TurretAnglePerTickTest`)
+1. Ensure the turret motor is configured in the Robot Controller as `"turretMotor"` (or update `TURRET_MOTOR_NAME` in `TurretAnglePerTickTest.java`).
+2. Align the turret to its `0°` front home position, run **`TurretAnglePerTickTest`**, and rotate the turret **360° clockwise** by hand.
+3. Record the **Signed Clockwise Ticks** shown on Driver Station telemetry and manually set `anglePerTick = 360.0 / <measuredSignedTicks>` in `TurretAnglePerTickTest.java`.
+
+### Step 2: Import and Call `TurretAimingController`
+```java
+import com.qualcomm.robotcore.hardware.DcMotorEx;
+import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.teamcode.TurretAimingController;
+
+// 1. Initialize MecanumDrive at (6, 113, 0°) and zero the turret motor at 0° home
+MecanumDrive drive = new MecanumDrive(hardwareMap, TurretAimingController.getStartingPose());
+DcMotorEx turretMotor = TurretAimingController.initTurretMotor(hardwareMap);
+
+// 2. Inside while (opModeIsActive()):
+//    Updates Pinpoint localization and adjusts turret motor target position toward Red Basket 1 (60, 84)
+//    without altering the 4 drivetrain wheel powers:
+TurretAimingController.TurretAimingStatus status =
+        TurretAimingController.autoAimTurretDefaultBasket(drive, turretMotor);
+```
+
+### `TurretAutoAimTeleOp` Control Modes (`gamepad1` — Standalone Part 1.1 Test)
+| Mode / Control | Behavior |
+| :--- | :--- |
+| **4 Drivetrain Wheels (Always Active)** | Normal Universal-Wheel (Mecanum) control at all times: `left_stick_y` forward/backward, `right_stick_x` strafe left/right, `left_stick_x` rotate (`rx`). |
+| **Startup Default (Turret Off)** | Turret auto-aiming starts **OFF** (`0.0` motor power) while Pinpoint pose updates continuously in the background. |
+| **`gamepad1.a` (Toggle)** | Rising-edge toggle: press **A** once to enable **Turret Auto-Aiming** toward Red Basket 1 `(60, 84)`; press **A** again to immediately stop turret motor movement. |
+| **`gamepad1.b` (Hold while Off)** | Returns and holds the turret at its `0°` (`0` ticks) home position while held. |
 
 ---
 
