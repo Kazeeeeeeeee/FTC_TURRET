@@ -46,10 +46,10 @@ public final class AimingController {
         // Keep 0.0 if the shooter shoots straight out the front of the robot (where Limelight 3A is mounted).
         public double shooterHeadingOffsetDeg = 0.0;
 
-        // Heading PD + static friction feedforward gains (tunable via FTC Dashboard)
-        public double kP = 1.2;          // Proportional gain (rad -> normalized angular power)
-        public double kD = 0.08;         // Derivative damping gain on robot angular velocity (rad/s)
-        public double kS = 0.06;         // Minimum rotational power to overcome wheel static friction
+        // Heading PD + static friction feedforward gains (derived from MecanumDrive.PARAMS & tunable via FTC Dashboard)
+        public double kP = 0.95;         // Proportional gain (rad -> normalized angular power)
+        public double kD = 0.16;         // Derivative damping gain on robot angular velocity (rad/s)
+        public double kS = MecanumDrive.PARAMS.kS / 12.0; // Static friction power derived from MecanumDrive kS (Volts / 12V)
         public double maxTurnPower = 0.85; // Clamp on auto-aim rotational power [0.0, 1.0]
 
         // Aiming tolerance (degrees) within which the robot is considered "on target"
