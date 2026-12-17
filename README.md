@@ -111,6 +111,116 @@ TurretAimingController.TurretAimingStatus status =
 
 ---
 
+## Module 2: `ShooterController` Step-by-Step Tuning Guide
+
+Module 2 (`ShooterController.java`) automatically calculates shooter **12 V compensated power** or **closed-loop angular velocity (`ticks/sec`)** from the robot's coordinates, moving velocity, aiming alignment, and `MecanumDrive.java` parameters.
+
+### Tuning Stages Overview
+Each tuning stage has its own dedicated TeleOp OpMode (under the **`ShooterTuning`** group on the Driver Station) and exposes **only 1 variable** in FTC Dashboard (`http://192.168.43.1:8080/dash`):
+
+| Stage | OpMode Name | Robot Placement `(X, Y, Heading)` | Distance to Red Basket 1 `(60, 84)` | Single FTC Dashboard Variable | Save Final Value Into (`ShooterController.java`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Stage 0** *(Optional)* | `0. ShooterMaxVelocityTuner` | Anywhere safe (wheels off/still) | N/A | `TUNING_TEST_POWER` | `PARAMS.maxShooterTicksPerSec` |
+| **Stage 1** *(Required)* | `1. ShooterMidRangeTuner (17, 116.5)` | **`(17.0, 116.5, 0°)`** | **`53.90 in`** | `TUNING_SHOOTER_OUTPUT` | `PARAMS.midRefShotOutput` |
+| **Stage 2** *(Recommended)* | `2. ShooterNearRangeTuner (36, 102)` | **`(36.0, 102.0, 0°)`** | **`30.00 in`** | `TUNING_SHOOTER_OUTPUT` | `PARAMS.nearShotOutput` |
+| **Stage 3** *(Recommended)* | `3. ShooterFarRangeTuner (12, 20)` | **`(12.0, 20.0, 0°)`** | **`80.00 in`** | `TUNING_SHOOTER_OUTPUT` | `PARAMS.farShotOutput` |
+
+---
+
+### Before You Start (Pre-Check)
+1. Open `ShooterController.java` and check `Params`:
+   - Confirm `shooterMotorName` matches your Robot Controller configuration (default: `"shooterMotor"`). If your shooter uses 2 motors, set `secondShooterMotorName` as well.
+   - Update `shooterExitHeightInches` (ball exit height from floor) and `shooterLaunchAngleDeg` (fixed shooter elevation angle) once measured.
+2. Make sure **Red Basket 1 `(60, 84, 180°)`** is raised to its active shooting height (`56 in` sample entry height).
+3. Connect your laptop to the Robot Controller Wi-Fi and open **FTC Dashboard** at `http://192.168.43.1:8080/dash`.
+
+---
+
+### Stage 0 (Optional — Encoder Check): `0. ShooterMaxVelocityTuner`
+> Run this **only** if your shooter motor has an encoder cable plugged in and you want closed-loop angular velocity control (`ticks/sec`). If your shooter motor has no encoder cable, keep `useVelocityControl = false` and skip directly to **Stage 1**.
+
+1. On the Driver Station, select **`0. ShooterMaxVelocityTuner`**, press **INIT**, then press **PLAY**.
+2. In FTC Dashboard, expand **`ShooterMaxVelocityTuner`**, set **`TUNING_TEST_POWER`** to **`1.0`** for ~3 seconds, then set it back to **`0.0`**.
+3. Read the telemetry message:
+   - **If `Live Velocity` stays `0`**: No encoder is connected → keep `useVelocityControl = false` in `ShooterController.java` (uses 12 V battery-compensated power `[0.0 – 1.0]`).
+   - **If `Live Velocity` is negative (`< 0`)**: Reverse `shooterMotorDirection` in `ShooterController.java` (`REVERSE` ↔ `FORWARD`), re-deploy, and re-test so velocity reads positive.
+   - **If `Peak Velocity` is positive (`> 0`)**: Copy `Peak Velocity (ticks/s)` into `ShooterController.java`:
+     ```java
+     public boolean useVelocityControl = true;
+     public double maxShooterTicksPerSec = <YOUR_PEAK_TICKS_PER_SEC>;
+     ```
+     Re-deploy the code to the robot before starting Stage 1.
+
+---
+
+### Stage 1 (Required — Primary Reference Spot): `1. ShooterMidRangeTuner (17, 116.5)`
+1. **Place Robot**: Position the robot's midpoint at **`(17.0, 116.5)`** facing **`0°`** (`53.90 in` from Red Basket 1).
+2. **Init & Play**: Select **`1. ShooterMidRangeTuner (17, 116.5)`**, keep the robot completely still during **INIT** (for Pinpoint IMU calibration), and press **PLAY**. The shooter motor will spin continuously.
+3. **Auto-Aim In Place**: Press **`gamepad1.b`** once. The robot will rotate in place from `0°` to **`-37.08°`** so it faces Red Basket 1 `(60, 84)`. *(Once aligned within `±1.5°`, you can tap `B` again to lock the wheels at `0` power, or leave it active.)*
+4. **Tune the Single Variable in FTC Dashboard**:
+   - In FTC Dashboard, expand **`ShooterMidRangeTuner`** and adjust **`TUNING_SHOOTER_OUTPUT`**:
+     - **Power Mode (`useVelocityControl = false`)**: value between `0.00` and `1.00` (e.g., `0.65` → `0.70` → `0.68`).
+     - **Velocity Mode (`useVelocityControl = true`)**: value in `ticks/sec` (e.g., `1500` → `1800` → `1720`).
+   - Hold **`gamepad1.a`** to activate the intake/feeder system and push samples into the spinning shooter wheels.
+   - Keep adjusting **`TUNING_SHOOTER_OUTPUT`** up if shots fall short or down if shots hit too high/far until **every sample pushed into the shooter wheels enters Red Basket 1 consistently**.
+5. **Save Value**: Copy your optimal `TUNING_SHOOTER_OUTPUT` number into `ShooterController.java`:
+   ```java
+   public double midRefShotOutput = <YOUR_OPTIMAL_MID_VALUE>;
+   ```
+   *(With Stage 1 saved, `ShooterController` already works across other distances via 3D projectile ballistics. Continue to Stages 2 and 3 to calibrate real-world close-range wheel slip and long-range air drag.)*
+
+---
+
+### Stage 2 (Recommended — Close-Range Anchor): `2. ShooterNearRangeTuner (36, 102)`
+1. **Place Robot**: Position the robot's midpoint at **`(36.0, 102.0)`** facing **`0°`** (exact **`30.00 in`** from Red Basket 1).
+2. **Init, Play & Aim**: Run **`2. ShooterNearRangeTuner (36, 102)`**, press **INIT** → **PLAY**, and tap **`gamepad1.b`** to rotate in place to **`-36.87°`**.
+3. **Tune & Shoot**: In FTC Dashboard under **`ShooterNearRangeTuner`**, adjust **`TUNING_SHOOTER_OUTPUT`** and hold **`gamepad1.a`** to push samples until all shots go cleanly into Red Basket 1.
+4. **Save Value**: Copy your optimal `TUNING_SHOOTER_OUTPUT` number into `ShooterController.java`:
+   ```java
+   public double nearShotOutput = <YOUR_OPTIMAL_NEAR_VALUE>;
+   ```
+
+---
+
+### Stage 3 (Recommended — Far-Range Anchor): `3. ShooterFarRangeTuner (12, 20)`
+1. **Place Robot**: Position the robot's midpoint at **`(12.0, 20.0)`** facing **`0°`** (exact **`80.00 in`** from Red Basket 1).
+2. **Init, Play & Aim**: Run **`3. ShooterFarRangeTuner (12, 20)`**, press **INIT** → **PLAY**, and tap **`gamepad1.b`** to rotate in place to **`+53.13°`**.
+3. **Tune & Shoot**: In FTC Dashboard under **`ShooterFarRangeTuner`**, adjust **`TUNING_SHOOTER_OUTPUT`** and hold **`gamepad1.a`** to push samples until all long-range shots go cleanly into Red Basket 1.
+4. **Save Value & Deploy**: Copy your optimal `TUNING_SHOOTER_OUTPUT` number into `ShooterController.java` and re-deploy the project:
+   ```java
+   public double farShotOutput = <YOUR_OPTIMAL_FAR_VALUE>;
+   ```
+
+---
+
+### Gamepad Controls Summary During Distance Tuning (`gamepad1`)
+| Control | Action |
+| :--- | :--- |
+| **Shooter Wheels** | Spin continuously as soon as **PLAY** is pressed at the live `TUNING_SHOOTER_OUTPUT` value. |
+| **Hold `gamepad1.a`** | Activates the intake & sample-pushing hook (`ShooterController.updateSampleFeed`) to feed samples into the shooter. |
+| **Tap `gamepad1.b`** | Toggles in-place chassis auto-aiming toward Red Basket 1 `(60, 84)` without moving `(X, Y)`. |
+
+### Calling Module 2 (`ShooterController`) in TeleOp
+```java
+import org.firstinspires.ftc.teamcode.AimingController;
+import org.firstinspires.ftc.teamcode.MecanumDrive;
+import org.firstinspires.ftc.teamcode.ShooterController;
+
+// 1. Initialize during INIT:
+MecanumDrive drive = new MecanumDrive(hardwareMap, AimingController.getStartingPose());
+ShooterController.ShooterHardware shooter = ShooterController.initShooter(hardwareMap);
+
+// 2. Inside while (opModeIsActive()):
+//    Pair with Module 1 (or use updateShooterWithTurret for Module 1.1, or autoUpdateShooterDefaultBasket standalone):
+AimingController.AimingStatus aimStatus = AimingController.autoAimDefaultBasket(drive, gamepad1);
+ShooterController.ShooterStatus shotStatus = ShooterController.updateShooterWithAiming(drive, aimStatus, shooter);
+
+// Push samples when driver presses A (or gate automatically with shotStatus.isReadyToShoot):
+ShooterController.updateSampleFeed(shooter, gamepad1.a);
+```
+
+---
+
 ## NOTICE
 
 This repository contains the public FTC SDK for the BIOBUZZ (2026-2027) competition season.
