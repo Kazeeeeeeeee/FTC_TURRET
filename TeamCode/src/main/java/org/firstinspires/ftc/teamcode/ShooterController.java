@@ -8,6 +8,7 @@ import com.acmerobotics.roadrunner.Vector2d;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.util.Range;
@@ -43,19 +44,24 @@ public final class ShooterController {
     /** Predefined constant for Red Basket 2: (84, 84) facing 0°. */
     public static final Vector2d RED_BASKET_2 = new Vector2d(84.0, 84.0);
 
-    /** Reference tuning spot conceived by developer: (17, 116.5, 0°) -> 53.90 in to Red Basket 1. */
-    public static final Pose2d MID_TUNING_POSE = new Pose2d(17.0, 116.5, Math.toRadians(0.0));
+    /** Recommended mid-range target coordinate to drive to during tuning: (17, 116.5) -> 53.90 in to Red Basket 1. */
+    public static final Vector2d MID_TUNING_TARGET_POS = new Vector2d(17.0, 116.5);
 
-    /** Close-range tuning spot: (36, 102, 0°) -> 30.00 in to Red Basket 1. */
-    public static final Pose2d NEAR_TUNING_POSE = new Pose2d(36.0, 102.0, Math.toRadians(0.0));
+    /** Recommended near-range target coordinate to drive to during tuning: (36, 102) -> 30.00 in to Red Basket 1. */
+    public static final Vector2d NEAR_TUNING_TARGET_POS = new Vector2d(36.0, 102.0);
 
-    /** Far-range tuning spot: (12, 20, 0°) -> 80.00 in to Red Basket 1. */
-    public static final Pose2d FAR_TUNING_POSE = new Pose2d(12.0, 20.0, Math.toRadians(0.0));
+    /** Recommended far-range target coordinate to drive to during tuning: (12, 20) -> 80.00 in to Red Basket 1. */
+    public static final Vector2d FAR_TUNING_TARGET_POS = new Vector2d(12.0, 20.0);
 
     /**
      * Tunable parameters exposed to FTC Dashboard under "ShooterController".
      */
     public static class Params {
+        // 0. Robot Aiming Mode Selector (MANUALLY CHANGE THIS SINGLE VARIABLE FOR ROBOT V1 vs ROBOT V2):
+        //    false = Fixed-angle shooter -> uses Module 1 (AimingController: rotates 4-wheel robot chassis)
+        //    true  = Moving turret       -> uses Module 1.1 (TurretAimingController: adjusts turret motor position)
+        public boolean useMovingTurret = false;
+
         // 1. Shooter hardware configuration
         public String shooterMotorName = "shooterMotor";
         public DcMotorSimple.Direction shooterMotorDirection = DcMotorSimple.Direction.FORWARD;
@@ -126,17 +132,98 @@ public final class ShooterController {
     public static final class ShooterHardware {
         public final DcMotorEx primaryMotor;
         public final DcMotorEx secondaryMotor; // null if single-motor shooter
+        private final HardwareMap hardwareMap;
+
+        // Initialized automatically when PARAMS.useMovingTurret == true
+        private DcMotorEx turretMotor = null;
+        private boolean turretLookupFailed = false;
 
         // Future intake / sample-feeder hardware references will be added here once specified
         private boolean feedingActive = false;
 
-        public ShooterHardware(DcMotorEx primaryMotor, DcMotorEx secondaryMotor) {
+        public ShooterHardware(HardwareMap hardwareMap, DcMotorEx primaryMotor, DcMotorEx secondaryMotor) {
+            this.hardwareMap = hardwareMap;
             this.primaryMotor = primaryMotor;
             this.secondaryMotor = secondaryMotor;
         }
 
         public boolean isFeedingActive() {
             return feedingActive;
+        }
+
+        public DcMotorEx getTurretMotor() {
+            return turretMotor;
+        }
+
+        /**
+         * Lazily initializes the Module 1.1 turret motor only when {@code PARAMS.useMovingTurret == true}.
+         * Returns {@code null} safely (without crashing the OpMode) if the turret motor is not configured yet.
+         */
+        public DcMotorEx getOrInitTurretMotor() {
+            if (!PARAMS.useMovingTurret) {
+                return null;
+            }
+            if (turretMotor != null) {
+                return turretMotor;
+            }
+            if (turretLookupFailed || hardwareMap == null) {
+                return null;
+            }
+            try {
+                turretMotor = TurretAimingController.initTurretMotor(hardwareMap);
+                if (!isTurretAnglePerTickValid()) {
+                    TurretAimingController.stopTurret(turretMotor);
+                }
+                return turretMotor;
+            } catch (Exception e) {
+                turretLookupFailed = true;
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Unified driving + aiming status returned to Module 2 tuning OpModes regardless of whether
+     * Module 1 (Fixed Shooter) or Module 1.1 (Moving Turret) is selected in {@link Params#useMovingTurret}.
+     */
+    public static final class TuningDriveAndAimStatus {
+        public final boolean usingMovingTurret;
+        public final boolean autoAimEnabled;
+        public final Pose2d currentPose;
+        public final double distanceInches;
+        public final double aimingErrorDeg;
+        public final boolean isAligned;
+        public final String driveModeLabel;
+        public final String aimingDetail;
+        public final String warningMessage; // Non-null when Module 1.1 is selected without a valid anglePerTick
+
+        public TuningDriveAndAimStatus(
+                boolean usingMovingTurret,
+                boolean autoAimEnabled,
+                Pose2d currentPose,
+                double distanceInches,
+                double aimingErrorDeg,
+                boolean isAligned,
+                String driveModeLabel,
+                String aimingDetail,
+                String warningMessage) {
+            this.usingMovingTurret = usingMovingTurret;
+            this.autoAimEnabled = autoAimEnabled;
+            this.currentPose = currentPose;
+            this.distanceInches = distanceInches;
+            this.aimingErrorDeg = aimingErrorDeg;
+            this.isAligned = isAligned;
+            this.driveModeLabel = driveModeLabel;
+            this.aimingDetail = aimingDetail;
+            this.warningMessage = warningMessage;
+        }
+
+        public double getRobotHeadingDeg() {
+            return Math.toDegrees(currentPose.heading.toDouble());
+        }
+
+        public boolean hasWarning() {
+            return warningMessage != null && !warningMessage.isEmpty();
         }
     }
 
@@ -225,7 +312,54 @@ public final class ShooterController {
     }
 
     /**
-     * Initializes the shooter motor(s) (and future sample-feeding intake hardware).
+     * Returns the robot starting pose from the active aiming module selected by {@link Params#useMovingTurret}.
+     */
+    public static Pose2d getStartingPose() {
+        return PARAMS.useMovingTurret
+                ? TurretAimingController.getStartingPose()
+                : AimingController.getStartingPose();
+    }
+
+    /**
+     * Checks whether Module 1.1's {@code anglePerTick} parameter has been calibrated to a non-zero,
+     * finite value (and is no longer 0 or at the uncalibrated {@code 360.0 / 1.0} placeholder).
+     */
+    public static boolean isTurretAnglePerTickValid() {
+        double apt = TurretAimingController.getEffectiveAnglePerTick();
+        return Double.isFinite(apt) && Math.abs(apt) > 1e-6 && Math.abs(apt) < 100.0;
+    }
+
+    /**
+     * Returns a user-facing telemetry warning string if {@code PARAMS.useMovingTurret == true} (Module 1.1)
+     * while {@code anglePerTick} is still 0/empty/uncalibrated (or if the turret motor is missing from config);
+     * returns {@code null} when properly configured.
+     */
+    public static String getAimingConfigurationWarning(ShooterHardware shooter) {
+        if (!PARAMS.useMovingTurret) {
+            return null;
+        }
+        if (!isTurretAnglePerTickValid()) {
+            return "WARNING: Module 1.1 anglePerTick is 0 or uncalibrated! Please run TurretAnglePerTickTest to get anglePerTick first.";
+        }
+        if (shooter != null && shooter.getOrInitTurretMotor() == null) {
+            return "WARNING: Module 1.1 turret motor '" + TurretAimingController.PARAMS.turretMotorName
+                    + "' not found in Robot Controller hardware config!";
+        }
+        return null;
+    }
+
+    /**
+     * Returns a short human-readable label describing the aiming module selected in {@link Params#useMovingTurret}.
+     */
+    public static String getSelectedAimingModuleName() {
+        return PARAMS.useMovingTurret
+                ? "MODULE 1.1 (Moving Turret - TurretAimingController)"
+                : "MODULE 1 (Fixed Shooter - AimingController)";
+    }
+
+    /**
+     * Initializes the shooter motor(s) (plus the Module 1.1 turret motor if {@code PARAMS.useMovingTurret == true},
+     * and future sample-feeding intake hardware).
      *
      * <p>Uses {@link DcMotor.ZeroPowerBehavior#FLOAT} so high-inertia shooter flywheels coast down
      * safely without regenerative braking current spikes.
@@ -249,9 +383,14 @@ public final class ShooterController {
             applyVelocityPidfIfChanged(primary, secondary);
         }
 
+        ShooterHardware hardware = new ShooterHardware(hardwareMap, primary, secondary);
+        if (PARAMS.useMovingTurret) {
+            hardware.getOrInitTurretMotor();
+        }
+
         // TODO: Initialize intake motor(s) / sample-pusher servo(s) here once intake hardware details are provided.
 
-        return new ShooterHardware(primary, secondary);
+        return hardware;
     }
 
     /**
@@ -277,9 +416,27 @@ public final class ShooterController {
             Vector2d targetBasket) {
         PoseVelocity2d robotVel = drive.updatePoseEstimate();
         Pose2d robotPose = drive.localizer.getPose();
-        double shooterFieldHeadingRad = wrapAngleRadians(
-                robotPose.heading.toDouble() + Math.toRadians(PARAMS.shooterHeadingOffsetDeg)
-        );
+
+        double shooterFieldHeadingRad;
+        if (PARAMS.useMovingTurret) {
+            DcMotorEx turret = (shooter != null) ? shooter.getOrInitTurretMotor() : null;
+            if (turret != null && isTurretAnglePerTickValid()) {
+                double currentFromHomeCwDeg =
+                        turret.getCurrentPosition() * TurretAimingController.getEffectiveAnglePerTick();
+                double totalTurretCwDeg =
+                        currentFromHomeCwDeg + TurretAimingController.PARAMS.initialTurretOffsetCwDeg;
+                shooterFieldHeadingRad = wrapAngleRadians(
+                        robotPose.heading.toDouble() - Math.toRadians(totalTurretCwDeg)
+                );
+            } else {
+                shooterFieldHeadingRad = robotPose.heading.toDouble();
+            }
+        } else {
+            shooterFieldHeadingRad = wrapAngleRadians(
+                    robotPose.heading.toDouble() + Math.toRadians(PARAMS.shooterHeadingOffsetDeg)
+            );
+        }
+
         return computeAndApplyShooter(
                 drive,
                 robotPose,
@@ -353,8 +510,8 @@ public final class ShooterController {
             Vector2d targetBasket) {
         double rawHeading = robotPose.heading.toDouble();
         double robotHeadingRad = Double.isFinite(rawHeading) ? rawHeading : 0.0;
-        double robotX = Double.isFinite(robotPose.position.x) ? robotPose.position.x : MID_TUNING_POSE.position.x;
-        double robotY = Double.isFinite(robotPose.position.y) ? robotPose.position.y : MID_TUNING_POSE.position.y;
+        double robotX = Double.isFinite(robotPose.position.x) ? robotPose.position.x : AimingController.PARAMS.startX;
+        double robotY = Double.isFinite(robotPose.position.y) ? robotPose.position.y : AimingController.PARAMS.startY;
 
         // 1. Compute shooter exit position on the field
         Vector2d offsetRobot = new Vector2d(PARAMS.shooterOffsetXInches, PARAMS.shooterOffsetYInches);
@@ -469,6 +626,173 @@ public final class ShooterController {
     }
 
     /**
+     * Mode-aware driving + aiming helper for all Module 2 tuning OpModes.
+     *
+     * <p>Automatically follows {@link Params#useMovingTurret}:
+     * <ul>
+     *     <li><b>{@code useMovingTurret == false} (Module 1 — Fixed Shooter)</b>:
+     *         Uses {@link AimingController#autoAimDefaultBasket} when {@code autoAimEnabled} is true
+     *         (left stick forward = {@code +X}, right = {@code -Y}, automatic chassis rotation), or
+     *         Normal Universal-Wheel driving when toggled off.</li>
+     *     <li><b>{@code useMovingTurret == true} (Module 1.1 — Moving Turret)</b>:
+     *         Always drives the 4 wheels with Normal Universal-Wheel controls. If {@code anglePerTick}
+     *         is 0 or uncalibrated, keeps the turret safely stopped and returns a telemetry warning
+     *         instructing the user to run {@link TurretAnglePerTickTest} first; otherwise uses
+     *         {@link TurretAimingController#autoAimTurretDefaultBasket} when {@code autoAimEnabled} is true.</li>
+     * </ul>
+     */
+    public static TuningDriveAndAimStatus driveForTuning(
+            MecanumDrive drive,
+            ShooterHardware shooter,
+            Gamepad gamepad,
+            boolean autoAimEnabled) {
+        if (!PARAMS.useMovingTurret) {
+            // === MODULE 1: Fixed-Angle Shooter (Chassis Rotation Aiming) ===
+            if (autoAimEnabled) {
+                AimingController.AimingStatus aim = AimingController.autoAimDefaultBasket(drive, gamepad);
+                String detail = String.format("Chassis Target: %.2f° | Err: %.2f°",
+                        aim.getTargetHeadingDeg(), aim.getHeadingErrorDeg());
+                return new TuningDriveAndAimStatus(
+                        false,
+                        true,
+                        aim.currentPose,
+                        aim.distanceInches,
+                        aim.getHeadingErrorDeg(),
+                        aim.isAligned,
+                        "MODULE 1 AUTO-AIM DRIVE (Left Stick: Fwd=+X, Right=-Y)",
+                        detail,
+                        null
+                );
+            } else {
+                drive.updatePoseEstimate();
+                Pose2d pose = drive.localizer.getPose();
+                applyNormalUniversalDrivePowers(drive, gamepad);
+
+                double currentHeadingRad = Double.isFinite(pose.heading.toDouble()) ? pose.heading.toDouble() : 0.0;
+                double targetHeadingRad = AimingController.calculateTargetHeadingRad(pose, RED_BASKET_1);
+                double headingErrorDeg = Math.toDegrees(wrapAngleRadians(targetHeadingRad - currentHeadingRad));
+                double distanceIn = Math.hypot(RED_BASKET_1.x - pose.position.x, RED_BASKET_1.y - pose.position.y);
+                boolean aligned = Math.abs(headingErrorDeg) <= AimingController.PARAMS.headingToleranceDeg;
+                String detail = String.format("Manual Chassis (Target: %.2f° | Err: %.2f°)",
+                        Math.toDegrees(targetHeadingRad), headingErrorDeg);
+
+                return new TuningDriveAndAimStatus(
+                        false,
+                        false,
+                        pose,
+                        distanceIn,
+                        headingErrorDeg,
+                        aligned,
+                        "NORMAL UNIVERSAL DRIVE (Chassis Auto-Aim OFF)",
+                        detail,
+                        null
+                );
+            }
+        }
+
+        // === MODULE 1.1: Moving Turret (4 wheels always Normal Universal Drive; Turret Motor aims) ===
+        applyNormalUniversalDrivePowers(drive, gamepad);
+
+        String warning = getAimingConfigurationWarning(shooter);
+        DcMotorEx turretMotor = (shooter != null) ? shooter.getOrInitTurretMotor() : null;
+
+        if (warning != null || turretMotor == null) {
+            // anglePerTick is 0 / empty / uncalibrated (or turret motor missing): do NOT move turret; warn user!
+            drive.updatePoseEstimate();
+            Pose2d pose = drive.localizer.getPose();
+            if (turretMotor != null) {
+                TurretAimingController.stopTurret(turretMotor);
+            }
+            double distanceIn = Math.hypot(RED_BASKET_1.x - pose.position.x, RED_BASKET_1.y - pose.position.y);
+            return new TuningDriveAndAimStatus(
+                    true,
+                    autoAimEnabled,
+                    pose,
+                    distanceIn,
+                    0.0,
+                    false,
+                    "NORMAL UNIVERSAL DRIVE (Turret Halted - Needs anglePerTick)",
+                    "TURRET DISABLED: Get anglePerTick via TurretAnglePerTickTest first!",
+                    warning
+            );
+        }
+
+        if (autoAimEnabled) {
+            TurretAimingController.TurretAimingStatus turretStatus =
+                    TurretAimingController.autoAimTurretDefaultBasket(drive, turretMotor);
+            String detail = String.format("Turret CW Cmd: %.2f° | Cur: %.2f° | Err: %.2f° (Ticks: %d/%d)",
+                    turretStatus.commandedTurretFromHomeCwDeg,
+                    turretStatus.currentTurretFromHomeCwDeg,
+                    turretStatus.turretErrorCwDeg,
+                    turretStatus.currentTicks,
+                    turretStatus.targetTicks);
+            return new TuningDriveAndAimStatus(
+                    true,
+                    true,
+                    turretStatus.currentRobotPose,
+                    turretStatus.distanceInches,
+                    turretStatus.turretErrorCwDeg,
+                    turretStatus.isAligned,
+                    "NORMAL UNIVERSAL DRIVE + MODULE 1.1 TURRET AUTO-AIM",
+                    detail,
+                    null
+            );
+        } else {
+            drive.updatePoseEstimate();
+            Pose2d pose = drive.localizer.getPose();
+            TurretAimingController.stopTurret(turretMotor);
+
+            int curTicks = turretMotor.getCurrentPosition();
+            double curCwDeg = curTicks * TurretAimingController.getEffectiveAnglePerTick();
+            double distanceIn = Math.hypot(RED_BASKET_1.x - pose.position.x, RED_BASKET_1.y - pose.position.y);
+            String detail = String.format("Turret Stopped @ %.2f° CW (%d ticks)", curCwDeg, curTicks);
+
+            return new TuningDriveAndAimStatus(
+                    true,
+                    false,
+                    pose,
+                    distanceIn,
+                    0.0,
+                    false,
+                    "NORMAL UNIVERSAL DRIVE (Turret Auto-Aim OFF)",
+                    detail,
+                    null
+            );
+        }
+    }
+
+    private static void applyNormalUniversalDrivePowers(MecanumDrive drive, Gamepad gamepad) {
+        double rx = gamepad.left_stick_x;
+        double y  = -gamepad.left_stick_y;
+        double x  = gamepad.right_stick_x;
+
+        double theta = Math.atan2(y, x);
+        double power = Math.hypot(x, y);
+
+        double sin = Math.sin(theta - Math.PI / 4);
+        double cos = Math.cos(theta - Math.PI / 4);
+        double max = Math.max(Math.abs(sin), Math.abs(cos));
+
+        double frontLeftPower  = (max == 0) ? rx  : (power * cos / max + rx);
+        double frontRightPower = (max == 0) ? -rx : (power * sin / max - rx);
+        double backLeftPower   = (max == 0) ? rx  : (power * sin / max + rx);
+        double backRightPower  = (max == 0) ? -rx : (power * cos / max - rx);
+
+        if ((power + Math.abs(rx)) > 1.0) {
+            double scale = power + Math.abs(rx);
+            frontLeftPower  /= scale;
+            frontRightPower /= scale;
+            backLeftPower   /= scale;
+            backRightPower  /= scale;
+        }
+
+        drive.leftFront.setPower(frontLeftPower);
+        drive.rightFront.setPower(frontRightPower);
+        drive.leftBack.setPower(backLeftPower);
+        drive.rightBack.setPower(backRightPower);
+    }
+
+    /**
      * Sample-pushing intake / feeder trigger hook (called when {@code gamepad1.a} is pressed).
      *
      * <p>Placeholder ready to drive the intake motor and feeding mechanism once the developer
@@ -497,6 +821,9 @@ public final class ShooterController {
      */
     public static void stopShooter(ShooterHardware shooter) {
         updateSampleFeed(shooter, false);
+        if (shooter.turretMotor != null) {
+            TurretAimingController.stopTurret(shooter.turretMotor);
+        }
         if (shooter.primaryMotor.getMode() == DcMotor.RunMode.RUN_USING_ENCODER) {
             shooter.primaryMotor.setVelocity(0.0);
             if (shooter.secondaryMotor != null) {

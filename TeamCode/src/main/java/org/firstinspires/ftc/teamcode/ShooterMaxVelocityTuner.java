@@ -20,6 +20,8 @@ import com.qualcomm.robotcore.util.Range;
  *     <li>Spins the shooter motor at {@link #TUNING_TEST_POWER} (set to {@code 1.0} in FTC Dashboard)
  *         and measures peak {@code ticks/sec} so {@code ShooterController.PARAMS.maxShooterTicksPerSec}
  *         can compute exact velocity PIDF feedforward {@code F = 32767 / maxShooterTicksPerSec}.</li>
+ *     <li>Also verifies the selected aiming module ({@code ShooterController.PARAMS.useMovingTurret})
+ *         and warns if Module 1.1 is selected without a calibrated {@code anglePerTick}.</li>
  * </ul>
  */
 @Config
@@ -49,6 +51,11 @@ public class ShooterMaxVelocityTuner extends LinearOpMode {
         double peakTicksPerSec = 0.0;
 
         telemetry.addLine("=== Module 2: Shooter Encoder & Max Velocity Tuner ===");
+        String initWarning = ShooterController.getAimingConfigurationWarning(shooter);
+        if (initWarning != null) {
+            telemetry.addLine(initWarning);
+        }
+        telemetry.addData("Aiming Module", ShooterController.getSelectedAimingModuleName());
         telemetry.addData("Shooter Motor", ShooterController.PARAMS.shooterMotorName);
         telemetry.addData("Instruction", "Press PLAY, then set TUNING_TEST_POWER = 1.0 in FTC Dashboard.");
         telemetry.update();
@@ -77,6 +84,11 @@ public class ShooterMaxVelocityTuner extends LinearOpMode {
                     : peakTicksPerSec;
 
             telemetry.addLine("=== Shooter Max Angular Velocity Diagnostic ===");
+            String runtimeWarning = ShooterController.getAimingConfigurationWarning(shooter);
+            if (runtimeWarning != null) {
+                telemetry.addLine(runtimeWarning);
+            }
+            telemetry.addData("Aiming Module", ShooterController.getSelectedAimingModuleName());
             telemetry.addData("1. TUNING_TEST_POWER", "%.2f", power);
             telemetry.addData("2. Battery Voltage", "%.2f V", voltage);
             telemetry.addData("3. Live Velocity (ticks/s)", "%.1f", liveTicksPerSec);
